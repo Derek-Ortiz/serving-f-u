@@ -1,13 +1,13 @@
 name: CI/CD base de datos
 
 # develop: pruebas + despliegue automático en la EC2 del backend (environment "develop").
-# main:    pruebas + despliegue con aprobación (environment "production").
+# Es la única rama que despliega.
 # Pull requests: solo pruebas.
 on:
   pull_request:
-    branches: [develop, main]
+    branches: [develop]
   push:
-    branches: [develop, main]
+    branches: [develop]
   workflow_dispatch:
 
 concurrency:
@@ -77,16 +77,16 @@ jobs:
 
   # ------------------------------------------------------------------
   # 2. CD: despliegue por SSH en la EC2 del backend (salto por la EC2 del front)
-  #    develop -> automático · main -> con aprobación
+  #    solo develop, automático
   # ------------------------------------------------------------------
   deploy:
     name: Desplegar en EC2
     needs: test
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:
-      name: ${{ github.ref == 'refs/heads/main' && 'production' || 'develop' }}
+      name: develop
     concurrency:
       group: deploy-db
       cancel-in-progress: false
