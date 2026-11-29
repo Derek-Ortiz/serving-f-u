@@ -1,10 +1,3 @@
--- =====================================================================
--- 003 · Sin canal MANUAL
---
--- La aplicación no contempla pedidos capturados a mano por el distribuidor, así que
--- pedidos.canal queda en EN_LINEA o MOSTRADOR. Un pedido MANUAL (si hubiera) seguía el
--- mismo flujo que EN_LINEA (anticipo + saldo), por eso pasa a EN_LINEA.
--- =====================================================================
 BEGIN;
 
 UPDATE pedidos SET canal = 'EN_LINEA' WHERE canal = 'MANUAL';

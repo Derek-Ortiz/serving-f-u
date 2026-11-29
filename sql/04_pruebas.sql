@@ -1,9 +1,3 @@
--- =====================================================================
--- Serving for you · Base de datos definitiva
--- 04_pruebas.sql: comprueba las reglas del esquema. Todo corre en una transacción que se
--- revierte al final: no deja datos. Falla (código de salida <> 0) si alguna regla no se cumple.
---   psql -d serving -v ON_ERROR_STOP=1 -f 04_pruebas.sql
--- =====================================================================
 \set ON_ERROR_STOP on
 BEGIN;
 
@@ -12,8 +6,6 @@ BEGIN
     IF cond IS NOT TRUE THEN RAISE EXCEPTION 'FALLO: %', msg; END IF;
 END $$;
 
--- Ejecuta una sentencia que DEBE fallar. También revisa las reglas diferidas (subtipos), que
--- normalmente se comprueban al confirmar la transacción.
 CREATE FUNCTION pg_temp.debe_fallar(sql TEXT, msg TEXT) RETURNS VOID LANGUAGE plpgsql AS $$
 BEGIN
     BEGIN
@@ -27,7 +19,6 @@ BEGIN
     RAISE EXCEPTION 'FALLO (se esperaba un error): %', msg;
 END $$;
 
--- Comprueba ya las reglas diferidas (como si se confirmara la transacción)
 CREATE FUNCTION pg_temp.verificar(msg TEXT) RETURNS VOID LANGUAGE plpgsql AS $$
 BEGIN
     SET CONSTRAINTS ALL IMMEDIATE;
@@ -47,7 +38,6 @@ DECLARE
     s2  UUID := '50000000-0000-0000-0000-000000000002';
     ped UUID;  mos UUID;  ini INT;  n INT;
 BEGIN
-    -------------------------------------------------------------- usuarios
     INSERT INTO distribuidores (id_distribuidor, nombre_marca, nombre_encargado, correo, contrasena,
                                 telefono, direccion_local, terminos_condiciones, banco, titular, clabe)
     VALUES (d, 'Dulce A', 'Ana López', 'ana@dulce.com', 'hash', '9611111111', 'Calle 1', TRUE,
@@ -65,7 +55,6 @@ BEGIN
     PERFORM pg_temp.debe_fallar($q$UPDATE distribuidores SET banco = NULL WHERE correo = 'ana@dulce.com'$q$,
         'datos bancarios incompletos');
 
-    -------------------------------------------------------------- catálogo y lotes
     INSERT INTO productos (id_producto, id_distribuidor, nombre, imagen_url, unidad_medida, tamano,
                            precio_unitario, codigo_generado, categoria)
     VALUES (p,  d, 'Pastel de chocolate', 'https://x/p.jpg', 'PZ', 'GRANDE', 350.50, 'PAS-0001', 'Pasteles'),
@@ -101,7 +90,6 @@ BEGIN
     PERFORM pg_temp.debe_fallar(format($q$INSERT INTO productos_stock (id_producto, stock_id)
         VALUES (%L, %L)$q$, p2, s1), 'un lote ligado a dos productos');
 
-    -------------------------------------------------------------- pedido EN LÍNEA (anticipo + saldo)
     INSERT INTO pedidos (distribuidor_id) VALUES (d) RETURNING id_pedido INTO ped;
     INSERT INTO pedido_cliente (pedido_id, cliente_id) VALUES (ped, c);
     INSERT INTO pedido_entrega_domicilio (pedido_id, direccion) VALUES (ped, 'Av. Central 10');
@@ -115,7 +103,6 @@ BEGIN
     PERFORM pg_temp.debe_fallar(format($q$INSERT INTO detalle_pedidos (pedido_id, producto_id, cantidad,
         precio_unitario) VALUES (%L, %L, 1, 12)$q$, ped, p2), 'producto de otro distribuidor en el pedido');
 
-    -- Subtipos que no corresponden o que faltan
     PERFORM pg_temp.debe_fallar(format($q$INSERT INTO pedido_sin_cuenta (pedido_id) VALUES (%L)$q$, ped),
         'comprador sin cuenta en un pedido en línea');
     PERFORM pg_temp.debe_fallar(format($q$DELETE FROM pedido_cliente WHERE pedido_id = %L$q$, ped),
@@ -166,7 +153,6 @@ BEGIN
     SELECT count(*) INTO n FROM pedido_historial WHERE pedido_id = ped;
     PERFORM pg_temp.ok(n = 5, format('bitácora: creación + 4 cambios (hay %s)', n));
 
-    -------------------------------------------------------------- venta de MOSTRADOR (sin cuenta)
     PERFORM pg_temp.debe_fallar(format($q$INSERT INTO pedidos (canal, distribuidor_id, tipo_entrega)
         VALUES ('MOSTRADOR', %L, 'EN_LOCAL')$q$, d), 'venta de mostrador que no nace entregada');
     PERFORM pg_temp.debe_fallar(format($q$INSERT INTO pedidos (canal, distribuidor_id, estatus)
@@ -196,7 +182,6 @@ BEGIN
     PERFORM pg_temp.debe_fallar(format($q$INSERT INTO pedidos (canal, distribuidor_id)
         VALUES ('MANUAL', %L)$q$, d), 'el canal MANUAL ya no existe');
 
-    -------------------------------------------------------------- cancelación y reembolso
     INSERT INTO pedidos (distribuidor_id, tipo_entrega) VALUES (d, 'EN_LOCAL') RETURNING id_pedido INTO ped;
     INSERT INTO pedido_cliente (pedido_id, cliente_id) VALUES (ped, c);
     PERFORM pg_temp.verificar('pedido en línea para recoger, sin dirección');
@@ -218,8 +203,6 @@ BEGIN
     PERFORM pg_temp.ok((SELECT fecha_actualizacion FROM pagos WHERE pedido_id = ped) IS NOT NULL,
         'fecha_actualizacion presente');
 
-    -------------------------------------------------------------- vista v_pedidos (como la usa el backend)
-    -- Alta: una sola fila, la vista la reparte entre las tablas
     INSERT INTO v_pedidos (id_pedido, cliente_id, distribuidor_id, estatus, direccion_entrega)
     VALUES (gen_random_uuid(), c, d, 'PENDIENTE', 'Calle Norte 5')
     RETURNING id_pedido INTO ped;
@@ -230,9 +213,8 @@ BEGIN
         'la vista guarda al cliente en su subtipo');
     PERFORM pg_temp.ok((SELECT fecha_realizacion IS NOT NULL AND canal = 'EN_LINEA' FROM v_pedidos
         WHERE id_pedido = ped), 'la vista devuelve los valores por defecto');
-    PERFORM 1 FROM v_pedidos WHERE id_pedido = ped FOR UPDATE;   -- el backend bloquea así
+    PERFORM 1 FROM v_pedidos WHERE id_pedido = ped FOR UPDATE;
 
-    -- Validar anticipo: fecha estimada + EN_PROCESO en un solo UPDATE
     UPDATE v_pedidos SET fecha_entrega_estimada = now() + interval '1 day', estatus = 'POR_VALIDAR'
     WHERE id_pedido = ped;
     UPDATE v_pedidos SET estatus = 'EN_PROCESO' WHERE id_pedido = ped;
@@ -243,7 +225,6 @@ BEGIN
     PERFORM pg_temp.ok((SELECT direccion_entrega FROM v_pedidos WHERE id_pedido = ped) = 'Calle Sur 9',
         'cambio de dirección por la vista');
 
-    -- Cancelar por la vista
     PERFORM pg_temp.debe_fallar(format($q$UPDATE v_pedidos SET estatus = 'CANCELADO', cancelado_por = 'PROVEEDOR'
         WHERE id_pedido = %L$q$, ped), 'el distribuidor cancela sin motivo (vista)');
     UPDATE v_pedidos SET estatus = 'CANCELADO', cancelado_por = 'PROVEEDOR', motivo_cancelacion = 'Sin insumos',
@@ -253,7 +234,6 @@ BEGIN
     PERFORM pg_temp.ok((SELECT motivo FROM pedido_cancelacion WHERE pedido_id = ped) = 'Sin insumos',
         'la vista guarda la cancelación en su subtipo');
 
-    -- Venta directa como la crea hoy el backend: ENTREGADO, con cliente y "dirección"
     INSERT INTO v_pedidos (id_pedido, cliente_id, distribuidor_id, estatus, direccion_entrega,
                            fecha_entrega_estimada, fecha_entrega_real)
     VALUES (gen_random_uuid(), c, d, 'ENTREGADO', 'Venta en mostrador', now(), now())
@@ -267,7 +247,6 @@ BEGIN
                        AND NOT EXISTS (SELECT 1 FROM pedido_entrega_domicilio WHERE pedido_id = ped),
         'una venta directa no guarda fecha estimada ni dirección');
 
-    -- Venta de mostrador sin cuenta por la vista
     INSERT INTO v_pedidos (distribuidor_id, estatus) VALUES (d, 'ENTREGADO') RETURNING id_pedido INTO ped;
     PERFORM pg_temp.verificar('venta sin cuenta por la vista');
     PERFORM pg_temp.ok((SELECT nombre_comprador FROM v_pedidos WHERE id_pedido = ped) = 'Público general',

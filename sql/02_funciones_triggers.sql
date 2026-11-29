@@ -1,13 +1,5 @@
--- =====================================================================
--- Serving for you · Base de datos definitiva
--- 02_funciones_triggers.sql: reglas que una restricción CHECK no puede expresar.
--- Se puede volver a ejecutar sin problema (CREATE OR REPLACE / DROP TRIGGER IF EXISTS).
--- =====================================================================
 SET client_min_messages = warning;
 
--- ---------------------------------------------------------------------
--- 1. fecha_actualizacion: se actualiza sola en cada UPDATE (pedidos y pagos)
--- ---------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION tg_fecha_actualizacion() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -25,16 +17,9 @@ CREATE TRIGGER trg_pagos_fecha_actualizacion
     BEFORE UPDATE ON pagos
     FOR EACH ROW EXECUTE FUNCTION tg_fecha_actualizacion();
 
--- ---------------------------------------------------------------------
--- 2. Pedidos: clasificación, bitácora de estatus y estados finales
---    La fecha de cada etapa ya no es una columna de pedidos: sale de pedido_historial
---    (ver la vista v_pedidos). Se quita el trigger que llenaba esas columnas.
--- ---------------------------------------------------------------------
 DROP TRIGGER IF EXISTS trg_pedidos_fechas_etapa ON pedidos;
 DROP FUNCTION IF EXISTS tg_pedidos_fechas_etapa();
 
--- Un pedido que se crea ya ENTREGADO solo puede ser una venta directa: se marca MOSTRADOR y
--- entrega en el local, aunque quien lo inserta no indique el canal.
 CREATE OR REPLACE FUNCTION tg_pedidos_venta_directa() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -50,8 +35,6 @@ CREATE TRIGGER trg_pedidos_venta_directa
     BEFORE INSERT ON pedidos
     FOR EACH ROW EXECUTE FUNCTION tg_pedidos_venta_directa();
 
--- SECURITY DEFINER: el usuario del backend solo puede LEER la bitácora; el trigger escribe
--- con los permisos del dueño de la función.
 CREATE OR REPLACE FUNCTION tg_pedidos_historial() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
 BEGIN
@@ -70,7 +53,6 @@ CREATE TRIGGER trg_pedidos_historial
     AFTER INSERT OR UPDATE OF estatus ON pedidos
     FOR EACH ROW EXECUTE FUNCTION tg_pedidos_historial();
 
--- Un pedido no regresa de un estado final (ENTREGADO o CANCELADO)
 CREATE OR REPLACE FUNCTION tg_pedidos_estado_final() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -86,11 +68,6 @@ CREATE TRIGGER trg_pedidos_estado_final
     BEFORE UPDATE OF estatus ON pedidos
     FOR EACH ROW EXECUTE FUNCTION tg_pedidos_estado_final();
 
--- ---------------------------------------------------------------------
--- 3. Lotes: cantidad_inicial
---    Al registrar un lote es igual a su stock. Si después se ajusta el stock a mano por
---    encima de la inicial, la inicial sube con él (la barra nunca pasa de 100 %).
--- ---------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION tg_stock_cantidad_inicial() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -108,12 +85,6 @@ CREATE TRIGGER trg_stock_cantidad_inicial
     BEFORE INSERT OR UPDATE OF stock, cantidad_inicial ON stock
     FOR EACH ROW EXECUTE FUNCTION tg_stock_cantidad_inicial();
 
--- ---------------------------------------------------------------------
--- 4. Pagos según el canal del pedido
---    MOSTRADOR: sin ANTICIPO; su pago FINAL nace CONFIRMADO (venta directa, un solo cobro).
---    EN_LINEA: ANTICIPO por transferencia (lo exige el CHECK de la tabla) y FINAL en
---    efectivo, transferencia o tarjeta al entregar.
--- ---------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION tg_pagos_segun_canal() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -138,10 +109,6 @@ CREATE TRIGGER trg_pagos_segun_canal
     BEFORE INSERT OR UPDATE OF tipo, estado, pedido_id ON pagos
     FOR EACH ROW EXECUTE FUNCTION tg_pagos_segun_canal();
 
--- ---------------------------------------------------------------------
--- 5. Coherencia de las líneas: el producto debe ser del distribuidor del pedido y el lote
---    asignado debe ser de ese producto (evita mezclar catálogos por error del backend).
--- ---------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION tg_detalle_pedidos_producto() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -178,12 +145,6 @@ CREATE TRIGGER trg_detalle_pedido_lotes_lote
     BEFORE INSERT OR UPDATE OF producto_id, stock_id ON detalle_pedido_lotes
     FOR EACH ROW EXECUTE FUNCTION tg_detalle_pedido_lotes_lote();
 
--- ---------------------------------------------------------------------
--- 6. Subtipos del pedido: que exista el que corresponde
---    Las llaves compuestas ya impiden ligar un subtipo al caso equivocado. Aquí se revisa lo
---    contrario (que no falte), al CONFIRMAR la transacción: así el pedido y sus subtipos se
---    insertan en el orden que sea.
--- ---------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION validar_pedido(p_id UUID) RETURNS VOID
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -258,15 +219,6 @@ BEGIN
     END LOOP;
 END $$;
 
--- ---------------------------------------------------------------------
--- 7. Vista v_pedidos: el pedido completo en una fila
---    Junta la fila base, sus subtipos y la fecha de cada etapa (de pedido_historial).
---    También se puede escribir en ella: los triggers INSTEAD OF reparten cada INSERT/UPDATE
---    entre las tablas. Así el backend sigue trabajando con "un pedido = una fila".
---    direccion_entrega nunca es nula en la vista: sin dirección muestra un texto
---    ("Recoge en el local" o "Venta en mostrador").
---    Las columnas fecha_* de etapa son de solo lectura: lo que se escriba en ellas se ignora.
--- ---------------------------------------------------------------------
 CREATE OR REPLACE VIEW v_pedidos AS
 SELECT
     p.id_pedido,
@@ -307,7 +259,7 @@ BEGIN
     VALUES (COALESCE(NEW.id_pedido, gen_random_uuid()), COALESCE(NEW.canal, 'EN_LINEA'),
             NEW.distribuidor_id, COALESCE(NEW.estatus, 'PENDIENTE'),
             COALESCE(NEW.tipo_entrega, 'DOMICILIO'), COALESCE(NEW.fecha_realizacion, now()))
-    RETURNING * INTO v;   -- ya con la clasificación de tg_pedidos_venta_directa
+    RETURNING * INTO v;
 
     IF NEW.cliente_id IS NOT NULL THEN
         INSERT INTO pedido_cliente (pedido_id, cliente_id) VALUES (v.id_pedido, NEW.cliente_id);
@@ -345,7 +297,6 @@ BEGIN
        AND (canal, distribuidor_id, tipo_entrega, fecha_realizacion)
            IS DISTINCT FROM (NEW.canal, NEW.distribuidor_id, NEW.tipo_entrega, NEW.fecha_realizacion);
 
-    -- Comprador
     IF NEW.cliente_id IS DISTINCT FROM OLD.cliente_id THEN
         IF NEW.cliente_id IS NULL THEN
             DELETE FROM pedido_cliente WHERE pedido_id = OLD.id_pedido;
@@ -360,7 +311,6 @@ BEGIN
         ON CONFLICT (pedido_id) DO UPDATE SET nombre = EXCLUDED.nombre;
     END IF;
 
-    -- Entrega
     IF NEW.tipo_entrega = 'DOMICILIO' THEN
         IF NEW.direccion_entrega IS DISTINCT FROM OLD.direccion_entrega
            OR NEW.tipo_entrega IS DISTINCT FROM OLD.tipo_entrega THEN
@@ -372,7 +322,6 @@ BEGIN
         DELETE FROM pedido_entrega_domicilio WHERE pedido_id = OLD.id_pedido;
     END IF;
 
-    -- Programación
     IF NEW.fecha_entrega_estimada IS DISTINCT FROM OLD.fecha_entrega_estimada THEN
         IF NEW.fecha_entrega_estimada IS NULL THEN
             DELETE FROM pedido_programacion WHERE pedido_id = OLD.id_pedido;
@@ -383,7 +332,6 @@ BEGIN
         END IF;
     END IF;
 
-    -- Cancelación
     IF NEW.estatus = 'CANCELADO'
        AND (OLD.estatus <> 'CANCELADO'
             OR (NEW.cancelado_por, NEW.motivo_cancelacion)
@@ -394,7 +342,6 @@ BEGIN
                                               motivo = EXCLUDED.motivo;
     END IF;
 
-    -- Estatus al final: dispara la bitácora y las reglas de estados finales
     IF NEW.estatus IS DISTINCT FROM OLD.estatus THEN
         UPDATE pedidos SET estatus = NEW.estatus WHERE id_pedido = OLD.id_pedido;
     END IF;
