@@ -53,6 +53,7 @@ APP_BACKEND_PASSWORD="$(get_env APP_BACKEND_PASSWORD)" \
   bash migrar.sh /opt/sfy-db
 
 # --- Respaldo cada hora (minuto 15) con este repositorio
+sudo touch /var/log/sfy-backup.log && sudo chown ubuntu:ubuntu /var/log/sfy-backup.log
 printf '%s\n' \
   'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin' \
   '15 * * * * ubuntu bash /opt/sfy-db/backup.sh >> /var/log/sfy-backup.log 2>&1' \

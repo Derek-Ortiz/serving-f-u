@@ -128,7 +128,7 @@ jobs:
 
       - name: Copiar el repositorio a /opt/sfy-db
         run: |
-          ssh backend 'mkdir -p /opt/sfy-db'
+          ssh backend 'sudo mkdir -p /opt/sfy-db && sudo chown ubuntu:ubuntu /opt/sfy-db'
           scp deploy/docker-compose.prod.yml backend:/opt/sfy-db/docker-compose.yml
           scp deploy/deploy-db.sh deploy/migrar.sh deploy/backup.sh backend:/opt/sfy-db/
           tar czf - sql migraciones | ssh backend 'cd /opt/sfy-db && rm -rf sql migraciones && tar xzf -'
