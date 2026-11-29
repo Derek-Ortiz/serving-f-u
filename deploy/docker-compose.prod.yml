@@ -1,0 +1,35 @@
+# Se copia a /opt/sfy-db/docker-compose.yml en la EC2 del backend.
+# Las contraseñas vienen de /opt/sfy/.env (el mismo .env del backend): deploy-db.sh usa --env-file.
+name: sfy-db
+
+services:
+  db:
+    image: postgres:16
+    container_name: sfy-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: serving
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Define POSTGRES_PASSWORD en /opt/sfy/.env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      sfy-red:
+        aliases: [sfy-db]     # el backend se conecta a sfy-db:5432
+    healthcheck:
+      # Por TCP: "healthy" solo cuando el servidor definitivo ya acepta conexiones
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d serving"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    # Sin "ports": Postgres solo es accesible por la red interna sfy-red
+
+volumes:
+  pgdata:
+    external: true
+    # Es el volumen que ya usaba el backend: los datos se conservan tal cual
+    name: ${PGDATA_VOLUME:-sfy-back_pgdata}
+
+networks:
+  sfy-red:
+    external: true            # la crea deploy-db.sh; el backend también se une a ella

@@ -1,0 +1,137 @@
+name: CI/CD base de datos
+
+# develop: pruebas + despliegue automático en la EC2 del backend (environment "develop").
+# main:    pruebas + despliegue con aprobación (environment "production").
+# Pull requests: solo pruebas.
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop, main]
+  workflow_dispatch:
+
+concurrency:
+  group: db-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  # ------------------------------------------------------------------
+  # 1. Pruebas: base nueva, migración desde 1.0.0 y scripts de despliegue
+  # ------------------------------------------------------------------
+  test:
+    name: Esquema, migraciones y scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: ci
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # gitleaks revisa también el historial
+
+      - name: Scripts de despliegue (shellcheck)
+        run: shellcheck deploy/*.sh
+
+      - name: Buscar secretos en el repositorio (gitleaks)
+        run: |
+          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest \
+            detect --source /repo --no-banner --redact
+
+      - name: Base nueva (migrar.sh sobre una base vacía) + pruebas
+        run: |
+          psql -q -c "CREATE DATABASE nueva"
+          PSQL="psql -d nueva" APP_BACKEND_PASSWORD=ci123 bash deploy/migrar.sh .
+          psql -d nueva -v ON_ERROR_STOP=1 -q -f sql/04_pruebas.sql
+
+      - name: Volver a ejecutar sobre la misma base (no debe haber nada pendiente)
+        run: PSQL="psql -d nueva" bash deploy/migrar.sh . | tee salida.txt && grep -q "Sin migraciones pendientes" salida.txt
+
+      - name: Migración desde 1.0.0 + pruebas
+        run: |
+          psql -q -c "CREATE DATABASE v1"
+          psql -d v1 -v ON_ERROR_STOP=1 -q -f tests/squema-1.0.0.sql
+          PSQL="psql -d v1" bash deploy/migrar.sh .
+          psql -d v1 -v ON_ERROR_STOP=1 -q -f sql/04_pruebas.sql
+
+      - name: El usuario del backend se conecta y lee las tablas
+        env:
+          PGUSER: app_backend
+          PGPASSWORD: ci123
+        run: psql -d nueva -v ON_ERROR_STOP=1 -q -c "SELECT count(*) FROM pedidos" -c "SELECT count(*) FROM pagos"
+
+  # ------------------------------------------------------------------
+  # 2. CD: despliegue por SSH en la EC2 del backend (salto por la EC2 del front)
+  #    develop -> automático · main -> con aprobación
+  # ------------------------------------------------------------------
+  deploy:
+    name: Desplegar en EC2
+    needs: test
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: ${{ github.ref == 'refs/heads/main' && 'production' || 'develop' }}
+    concurrency:
+      group: deploy-db
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configurar SSH
+        env:
+          SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+          FRONT_HOST: ${{ secrets.EC2_FRONT_HOST }}
+          BACK_HOST: ${{ secrets.EC2_BACK_PRIVATE_IP }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          for i in 1 2 3 4 5; do
+            ssh-keyscan -T 10 -H "$FRONT_HOST" >> ~/.ssh/known_hosts 2>/dev/null && break
+            echo "La EC2 del front no responde (¿lab apagado?), reintento $i..."; sleep 10
+          done
+          test -s ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<CONF
+          Host jump
+            HostName $FRONT_HOST
+            User ubuntu
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            ConnectTimeout 20
+          Host backend
+            HostName $BACK_HOST
+            User ubuntu
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            ProxyJump jump
+            StrictHostKeyChecking accept-new
+            ConnectTimeout 20
+            ServerAliveInterval 30
+          CONF
+          chmod 600 ~/.ssh/config
+
+      - name: Copiar el repositorio a /opt/sfy-db
+        run: |
+          ssh backend 'mkdir -p /opt/sfy-db'
+          scp deploy/docker-compose.prod.yml backend:/opt/sfy-db/docker-compose.yml
+          scp deploy/deploy-db.sh deploy/migrar.sh deploy/backup.sh backend:/opt/sfy-db/
+          tar czf - sql migraciones | ssh backend 'cd /opt/sfy-db && rm -rf sql migraciones && tar xzf -'
+
+      - name: Desplegar (respaldo previo + migraciones pendientes)
+        run: ssh backend "bash /opt/sfy-db/deploy-db.sh"
