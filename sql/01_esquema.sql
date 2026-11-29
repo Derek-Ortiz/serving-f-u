@@ -102,58 +102,90 @@ CREATE TABLE productos_stock (
 -- ---------------------------------------------------------------------
 -- Pedidos
 -- ---------------------------------------------------------------------
+-- La tabla pedidos guarda solo lo que todo pedido tiene; lo que depende del caso vive en
+-- tablas 1 a 1 donde cada columna es obligatoria (generalización / especialización):
+--
+--   quién compra         pedido_cliente (cliente registrado)  o  pedido_sin_cuenta (solo MOSTRADOR)
+--   a dónde se entrega   pedido_entrega_domicilio             (solo tipo_entrega = DOMICILIO)
+--   cuándo se entrega    pedido_programacion                  (EN_LINEA, desde EN_PROCESO)
+--   si se canceló        pedido_cancelacion                   (solo estatus = CANCELADO)
+--   fecha de cada etapa  pedido_historial                     (la llena un trigger)
+--
+-- Las llaves compuestas (pedido_id, canal | tipo_entrega | estatus) impiden que un subtipo
+-- se ligue al caso equivocado; que exista el que corresponde lo revisa un trigger diferido
+-- al confirmar la transacción. La vista v_pedidos junta todo en una sola fila.
+--
 -- canal:
 --   EN_LINEA  la cafetería compra desde la app: anticipo + saldo contra entrega.
 --   MOSTRADOR venta directa en el local: un solo pago por el total, nace ENTREGADO.
---             El comprador puede no tener cuenta (cliente_id nulo, nombre_comprador opcional).
 -- tipo_entrega:
---   DOMICILIO se lleva a direccion_entrega.   EN_LOCAL la recogen en el local del distribuidor.
+--   DOMICILIO se lleva a la dirección del pedido.   EN_LOCAL la recogen en el local.
 CREATE TABLE pedidos (
-    id_pedido              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    canal                  VARCHAR(10) NOT NULL DEFAULT 'EN_LINEA'
-                           CHECK (canal IN ('EN_LINEA', 'MOSTRADOR')),
-    cliente_id             UUID REFERENCES clientes(id_cliente),
-    nombre_comprador       VARCHAR(200) CHECK (TRIM(nombre_comprador) <> ''),
-    distribuidor_id        UUID NOT NULL REFERENCES distribuidores(id_distribuidor),
-    estatus                VARCHAR(20) NOT NULL DEFAULT 'PENDIENTE'
-                           CHECK (estatus IN ('PENDIENTE', 'POR_VALIDAR', 'EN_PROCESO',
-                                              'EN_ENVIO', 'ENTREGADO', 'CANCELADO')),
-    tipo_entrega           VARCHAR(10) NOT NULL DEFAULT 'DOMICILIO'
-                           CHECK (tipo_entrega IN ('DOMICILIO', 'EN_LOCAL')),
-    direccion_entrega      TEXT CHECK (TRIM(direccion_entrega) <> ''),
-    fecha_entrega_estimada TIMESTAMPTZ,   -- la fija el distribuidor al validar el anticipo
-    -- Fecha en que el pedido entró a cada etapa (las llena el trigger tg_pedidos_fechas_etapa)
-    fecha_realizacion      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,  -- PENDIENTE (UTC sin zona)
-    fecha_por_validar      TIMESTAMPTZ,   -- POR_VALIDAR: el cliente envió el comprobante
-    fecha_en_proceso       TIMESTAMPTZ,   -- EN_PROCESO: anticipo confirmado, en preparación
-    fecha_en_envio         TIMESTAMPTZ,   -- EN_ENVIO: salió a ruta
-    fecha_entrega_real     TIMESTAMPTZ,   -- ENTREGADO
-    fecha_cancelacion      TIMESTAMPTZ,   -- CANCELADO
-    cancelado_por          VARCHAR(10) CHECK (cancelado_por IN ('CLIENTE', 'PROVEEDOR', 'SISTEMA')),
-    motivo_cancelacion     TEXT,
-    fecha_actualizacion    TIMESTAMPTZ NOT NULL DEFAULT now(),  -- la mantiene un trigger
+    id_pedido           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    canal               VARCHAR(10) NOT NULL DEFAULT 'EN_LINEA'
+                        CHECK (canal IN ('EN_LINEA', 'MOSTRADOR')),
+    distribuidor_id     UUID NOT NULL REFERENCES distribuidores(id_distribuidor),
+    estatus             VARCHAR(20) NOT NULL DEFAULT 'PENDIENTE'
+                        CHECK (estatus IN ('PENDIENTE', 'POR_VALIDAR', 'EN_PROCESO',
+                                           'EN_ENVIO', 'ENTREGADO', 'CANCELADO')),
+    tipo_entrega        VARCHAR(10) NOT NULL DEFAULT 'DOMICILIO'
+                        CHECK (tipo_entrega IN ('DOMICILIO', 'EN_LOCAL')),
+    fecha_realizacion   TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,  -- UTC sin zona
+    fecha_actualizacion TIMESTAMPTZ NOT NULL DEFAULT now(),            -- la mantiene un trigger
 
-    -- Quién compra
-    CHECK (cliente_id IS NOT NULL OR canal = 'MOSTRADOR'),
-    -- Dónde se entrega
-    CHECK (tipo_entrega = 'EN_LOCAL' OR direccion_entrega IS NOT NULL),
-    -- Una venta de mostrador se entrega en el momento
-    CHECK (canal <> 'MOSTRADOR' OR estatus IN ('ENTREGADO', 'CANCELADO')),
-    -- Fechas coherentes con el estatus
-    CHECK (fecha_entrega_estimada IS NULL OR fecha_entrega_estimada >= fecha_realizacion),
-    CHECK (fecha_entrega_real     IS NULL OR fecha_entrega_real     >= fecha_realizacion),
-    CHECK (estatus NOT IN ('EN_PROCESO', 'EN_ENVIO', 'ENTREGADO') OR fecha_entrega_estimada IS NOT NULL),
-    -- Cada etapa alcanzada tiene su fecha (una venta de MOSTRADOR nace ENTREGADO: no pasa por
-    -- POR_VALIDAR, EN_PROCESO ni EN_ENVIO)
-    CHECK (estatus <> 'POR_VALIDAR' OR fecha_por_validar IS NOT NULL),
-    CHECK (canal = 'MOSTRADOR' OR estatus NOT IN ('EN_PROCESO', 'EN_ENVIO', 'ENTREGADO')
-           OR fecha_en_proceso IS NOT NULL),
-    CHECK (estatus <> 'EN_ENVIO' OR fecha_en_envio IS NOT NULL),
-    CHECK ((estatus = 'ENTREGADO') = (fecha_entrega_real IS NOT NULL)),
-    -- Cancelación: quién, cuándo y (si es el distribuidor) por qué
-    CHECK ((estatus = 'CANCELADO') = (cancelado_por IS NOT NULL)),
-    CHECK ((estatus = 'CANCELADO') = (fecha_cancelacion IS NOT NULL)),
-    CHECK (cancelado_por IS DISTINCT FROM 'PROVEEDOR' OR TRIM(COALESCE(motivo_cancelacion, '')) <> '')
+    -- Destino de las llaves compuestas de los subtipos
+    CONSTRAINT pedidos_id_canal_key   UNIQUE (id_pedido, canal),
+    CONSTRAINT pedidos_id_entrega_key UNIQUE (id_pedido, tipo_entrega),
+    CONSTRAINT pedidos_id_estatus_key UNIQUE (id_pedido, estatus),
+    -- Una venta de mostrador se entrega en el momento y en el local
+    CONSTRAINT pedidos_mostrador_en_local
+        CHECK (canal <> 'MOSTRADOR' OR (estatus IN ('ENTREGADO', 'CANCELADO') AND tipo_entrega = 'EN_LOCAL'))
+);
+
+-- Comprador con cuenta (siempre en EN_LINEA; opcional en MOSTRADOR)
+CREATE TABLE pedido_cliente (
+    pedido_id  UUID PRIMARY KEY REFERENCES pedidos(id_pedido),
+    cliente_id UUID NOT NULL REFERENCES clientes(id_cliente)
+);
+
+-- Comprador sin cuenta: solo en una venta de mostrador
+CREATE TABLE pedido_sin_cuenta (
+    pedido_id UUID PRIMARY KEY,
+    canal     VARCHAR(10) NOT NULL DEFAULT 'MOSTRADOR' CHECK (canal = 'MOSTRADOR'),
+    nombre    VARCHAR(200) NOT NULL DEFAULT 'Público general' CHECK (TRIM(nombre) <> ''),
+    CONSTRAINT pedido_sin_cuenta_pedido_fkey FOREIGN KEY (pedido_id, canal)
+        REFERENCES pedidos(id_pedido, canal) DEFERRABLE INITIALLY DEFERRED
+);
+
+-- Dirección: solo cuando se entrega a domicilio
+CREATE TABLE pedido_entrega_domicilio (
+    pedido_id    UUID PRIMARY KEY,
+    tipo_entrega VARCHAR(10) NOT NULL DEFAULT 'DOMICILIO' CHECK (tipo_entrega = 'DOMICILIO'),
+    direccion    TEXT NOT NULL CHECK (TRIM(direccion) <> ''),
+    CONSTRAINT pedido_entrega_domicilio_pedido_fkey FOREIGN KEY (pedido_id, tipo_entrega)
+        REFERENCES pedidos(id_pedido, tipo_entrega) DEFERRABLE INITIALLY DEFERRED
+);
+
+-- Fecha comprometida de entrega (o de recolección en el local). La fija el distribuidor al
+-- validar el anticipo; un pedido EN_LINEA no pasa a EN_PROCESO sin ella.
+CREATE TABLE pedido_programacion (
+    pedido_id      UUID PRIMARY KEY,
+    canal          VARCHAR(10) NOT NULL DEFAULT 'EN_LINEA' CHECK (canal = 'EN_LINEA'),
+    fecha_estimada TIMESTAMPTZ NOT NULL,
+    fecha_registro TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT pedido_programacion_pedido_fkey FOREIGN KEY (pedido_id, canal)
+        REFERENCES pedidos(id_pedido, canal) DEFERRABLE INITIALLY DEFERRED
+);
+
+-- Quién canceló y por qué (la fecha está en pedido_historial)
+CREATE TABLE pedido_cancelacion (
+    pedido_id     UUID PRIMARY KEY,
+    estatus       VARCHAR(20) NOT NULL DEFAULT 'CANCELADO' CHECK (estatus = 'CANCELADO'),
+    cancelado_por VARCHAR(10) NOT NULL CHECK (cancelado_por IN ('CLIENTE', 'PROVEEDOR', 'SISTEMA')),
+    motivo        TEXT CHECK (TRIM(motivo) <> ''),   -- obligatorio solo si cancela el distribuidor
+    CONSTRAINT pedido_cancelacion_pedido_fkey FOREIGN KEY (pedido_id, estatus)
+        REFERENCES pedidos(id_pedido, estatus) DEFERRABLE INITIALLY DEFERRED,
+    CONSTRAINT pedido_cancelacion_motivo_proveedor CHECK (cancelado_por <> 'PROVEEDOR' OR motivo IS NOT NULL)
 );
 
 -- Líneas del pedido con el precio congelado al momento de la compra
@@ -222,7 +254,9 @@ CREATE TABLE pagos (
 );
 
 -- ---------------------------------------------------------------------
--- Bitácora de estatus (la llena un trigger: fechas de cada paso del pedido)
+-- Bitácora de estatus (la llena un trigger). Es la fuente de la fecha de cada etapa:
+-- v_pedidos toma de aquí fecha_por_validar, fecha_en_proceso, fecha_en_envio,
+-- fecha_entrega_real y fecha_cancelacion.
 -- ---------------------------------------------------------------------
 CREATE TABLE pedido_historial (
     id_historial     BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -238,7 +272,7 @@ CREATE TABLE pedido_historial (
 CREATE INDEX ix_productos_dist             ON productos (id_distribuidor);
 CREATE INDEX ix_productos_stock_prod       ON productos_stock (id_producto);
 CREATE INDEX ix_stock_caducidad            ON stock (caducidad);
-CREATE INDEX ix_pedidos_cliente            ON pedidos (cliente_id);
+CREATE INDEX ix_pedido_cliente_cliente     ON pedido_cliente (cliente_id);
 CREATE INDEX ix_pedidos_distribuidor       ON pedidos (distribuidor_id, estatus);
 CREATE INDEX ix_pedidos_fecha              ON pedidos (distribuidor_id, fecha_realizacion DESC);
 CREATE INDEX ix_detalle_pedidos_producto   ON detalle_pedidos (producto_id);
@@ -252,16 +286,15 @@ CREATE INDEX ix_pedido_historial_pedido    ON pedido_historial (pedido_id, fecha
 -- ---------------------------------------------------------------------
 COMMENT ON TABLE clientes IS 'Cafeterías (un negocio = una cuenta).';
 COMMENT ON COLUMN clientes.nombre IS 'Nombre del negocio (la cafetería).';
-COMMENT ON COLUMN clientes.direccion_predeterminada IS 'Dirección del registro; cada pedido guarda la suya en direccion_entrega.';
+COMMENT ON COLUMN clientes.direccion_predeterminada IS 'Dirección del registro; cada pedido guarda la suya en pedido_entrega_domicilio.';
 COMMENT ON COLUMN stock.stock IS 'Unidades disponibles. Puede quedar negativo: se vendió más de lo que había y queda por surtir.';
 COMMENT ON COLUMN stock.cantidad_inicial IS 'Unidades con las que se registró el lote (barra de disponibilidad).';
 COMMENT ON COLUMN pedidos.canal IS 'EN_LINEA (app) o MOSTRADOR (venta directa, un solo pago).';
-COMMENT ON COLUMN pedidos.nombre_comprador IS 'Nombre del comprador sin cuenta en una venta de mostrador.';
 COMMENT ON COLUMN pedidos.fecha_realizacion IS 'Etapa PENDIENTE: cuándo se creó el pedido (UTC sin zona).';
-COMMENT ON COLUMN pedidos.fecha_por_validar IS 'Etapa POR_VALIDAR: última vez que se envió el comprobante del anticipo.';
-COMMENT ON COLUMN pedidos.fecha_en_proceso IS 'Etapa EN_PROCESO: cuándo se confirmó el anticipo y empezó la preparación.';
-COMMENT ON COLUMN pedidos.fecha_en_envio IS 'Etapa EN_ENVIO: cuándo salió a ruta.';
-COMMENT ON COLUMN pedidos.fecha_entrega_real IS 'Etapa ENTREGADO: cuándo se entregó.';
-COMMENT ON COLUMN pedidos.fecha_cancelacion IS 'Etapa CANCELADO: cuándo se canceló.';
+COMMENT ON TABLE pedido_cliente IS 'Comprador con cuenta. Obligatorio en EN_LINEA.';
+COMMENT ON TABLE pedido_sin_cuenta IS 'Comprador sin cuenta de una venta de mostrador.';
+COMMENT ON TABLE pedido_entrega_domicilio IS 'Dirección de entrega de los pedidos a domicilio.';
+COMMENT ON TABLE pedido_programacion IS 'Fecha comprometida de entrega o recolección (EN_LINEA, desde EN_PROCESO).';
+COMMENT ON TABLE pedido_cancelacion IS 'Quién canceló el pedido y por qué.';
 COMMENT ON COLUMN pagos.metodo IS 'TRANSFERENCIA (con comprobante), EFECTIVO o TARJETA (terminal en el local).';
 COMMENT ON TABLE pedido_historial IS 'Cada cambio de estatus de un pedido, con su fecha.';

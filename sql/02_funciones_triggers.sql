@@ -26,35 +26,12 @@ CREATE TRIGGER trg_pagos_fecha_actualizacion
     FOR EACH ROW EXECUTE FUNCTION tg_fecha_actualizacion();
 
 -- ---------------------------------------------------------------------
--- 2. Pedidos: fecha de cada etapa y bitácora de estatus
---    Al entrar a una etapa se guarda la fecha en su columna:
---      POR_VALIDAR -> fecha_por_validar   EN_PROCESO -> fecha_en_proceso
---      EN_ENVIO    -> fecha_en_envio      ENTREGADO  -> fecha_entrega_real
---      CANCELADO   -> fecha_cancelacion   (PENDIENTE usa fecha_realizacion)
---    Si un anticipo se rechaza y se vuelve a enviar, fecha_por_validar guarda el último envío;
---    pedido_historial conserva todos los pasos. Las fechas que ya manda el backend se respetan.
+-- 2. Pedidos: clasificación, bitácora de estatus y estados finales
+--    La fecha de cada etapa ya no es una columna de pedidos: sale de pedido_historial
+--    (ver la vista v_pedidos). Se quita el trigger que llenaba esas columnas.
 -- ---------------------------------------------------------------------
-CREATE OR REPLACE FUNCTION tg_pedidos_fechas_etapa() RETURNS trigger
-LANGUAGE plpgsql AS $$
-BEGIN
-    IF TG_OP = 'UPDATE' AND NEW.estatus IS NOT DISTINCT FROM OLD.estatus THEN
-        RETURN NEW;
-    END IF;
-    CASE NEW.estatus
-        WHEN 'POR_VALIDAR' THEN NEW.fecha_por_validar := now();
-        WHEN 'EN_PROCESO'  THEN NEW.fecha_en_proceso  := now();
-        WHEN 'EN_ENVIO'    THEN NEW.fecha_en_envio    := now();
-        WHEN 'ENTREGADO'   THEN NEW.fecha_entrega_real := COALESCE(NEW.fecha_entrega_real, now());
-        WHEN 'CANCELADO'   THEN NEW.fecha_cancelacion  := COALESCE(NEW.fecha_cancelacion, now());
-        ELSE NULL;
-    END CASE;
-    RETURN NEW;
-END $$;
-
 DROP TRIGGER IF EXISTS trg_pedidos_fechas_etapa ON pedidos;
-CREATE TRIGGER trg_pedidos_fechas_etapa
-    BEFORE INSERT OR UPDATE OF estatus ON pedidos
-    FOR EACH ROW EXECUTE FUNCTION tg_pedidos_fechas_etapa();
+DROP FUNCTION IF EXISTS tg_pedidos_fechas_etapa();
 
 -- Un pedido que se crea ya ENTREGADO solo puede ser una venta directa: se marca MOSTRADOR y
 -- entrega en el local, aunque quien lo inserta no indique el canal.
@@ -200,3 +177,238 @@ DROP TRIGGER IF EXISTS trg_detalle_pedido_lotes_lote ON detalle_pedido_lotes;
 CREATE TRIGGER trg_detalle_pedido_lotes_lote
     BEFORE INSERT OR UPDATE OF producto_id, stock_id ON detalle_pedido_lotes
     FOR EACH ROW EXECUTE FUNCTION tg_detalle_pedido_lotes_lote();
+
+-- ---------------------------------------------------------------------
+-- 6. Subtipos del pedido: que exista el que corresponde
+--    Las llaves compuestas ya impiden ligar un subtipo al caso equivocado. Aquí se revisa lo
+--    contrario (que no falte), al CONFIRMAR la transacción: así el pedido y sus subtipos se
+--    insertan en el orden que sea.
+-- ---------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION validar_pedido(p_id UUID) RETURNS VOID
+LANGUAGE plpgsql AS $$
+DECLARE
+    r pedidos%ROWTYPE;
+    compradores INT;
+BEGIN
+    SELECT * INTO r FROM pedidos WHERE id_pedido = p_id;
+    IF NOT FOUND THEN
+        RETURN;
+    END IF;
+    SELECT (SELECT count(*) FROM pedido_cliente WHERE pedido_id = p_id)
+         + (SELECT count(*) FROM pedido_sin_cuenta WHERE pedido_id = p_id) INTO compradores;
+    IF compradores <> 1 THEN
+        RAISE EXCEPTION 'El pedido % debe tener exactamente un comprador (con o sin cuenta)', p_id
+            USING ERRCODE = 'check_violation';
+    END IF;
+    IF r.tipo_entrega = 'DOMICILIO'
+       AND NOT EXISTS (SELECT 1 FROM pedido_entrega_domicilio WHERE pedido_id = p_id) THEN
+        RAISE EXCEPTION 'El pedido % es a domicilio y no tiene dirección', p_id
+            USING ERRCODE = 'check_violation';
+    END IF;
+    IF r.canal = 'EN_LINEA' AND r.estatus IN ('EN_PROCESO', 'EN_ENVIO', 'ENTREGADO')
+       AND NOT EXISTS (SELECT 1 FROM pedido_programacion WHERE pedido_id = p_id) THEN
+        RAISE EXCEPTION 'El pedido % está % sin fecha estimada de entrega', p_id, LOWER(r.estatus)
+            USING ERRCODE = 'check_violation';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pedido_programacion
+               WHERE pedido_id = p_id AND fecha_estimada < r.fecha_realizacion) THEN
+        RAISE EXCEPTION 'La fecha estimada del pedido % es anterior a su creación', p_id
+            USING ERRCODE = 'check_violation';
+    END IF;
+    IF r.estatus = 'CANCELADO'
+       AND NOT EXISTS (SELECT 1 FROM pedido_cancelacion WHERE pedido_id = p_id) THEN
+        RAISE EXCEPTION 'El pedido % está cancelado sin indicar quién lo canceló', p_id
+            USING ERRCODE = 'check_violation';
+    END IF;
+END $$;
+
+CREATE OR REPLACE FUNCTION tg_validar_pedido() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_TABLE_NAME = 'pedidos' THEN
+        PERFORM validar_pedido(NEW.id_pedido);
+    ELSIF TG_OP = 'DELETE' THEN
+        PERFORM validar_pedido(OLD.pedido_id);
+    ELSE
+        PERFORM validar_pedido(NEW.pedido_id);
+        IF TG_OP = 'UPDATE' AND OLD.pedido_id IS DISTINCT FROM NEW.pedido_id THEN
+            PERFORM validar_pedido(OLD.pedido_id);
+        END IF;
+    END IF;
+    RETURN NULL;
+END $$;
+
+DROP TRIGGER IF EXISTS trg_pedidos_validar ON pedidos;
+CREATE CONSTRAINT TRIGGER trg_pedidos_validar
+    AFTER INSERT OR UPDATE ON pedidos
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION tg_validar_pedido();
+
+DO $$
+DECLARE
+    t TEXT;
+BEGIN
+    FOREACH t IN ARRAY ARRAY['pedido_cliente', 'pedido_sin_cuenta', 'pedido_entrega_domicilio',
+                             'pedido_programacion', 'pedido_cancelacion'] LOOP
+        EXECUTE format('DROP TRIGGER IF EXISTS trg_%s_validar ON %I', t, t);
+        EXECUTE format('CREATE CONSTRAINT TRIGGER trg_%s_validar
+                            AFTER INSERT OR UPDATE OR DELETE ON %I
+                            DEFERRABLE INITIALLY DEFERRED
+                            FOR EACH ROW EXECUTE FUNCTION tg_validar_pedido()', t, t);
+    END LOOP;
+END $$;
+
+-- ---------------------------------------------------------------------
+-- 7. Vista v_pedidos: el pedido completo en una fila
+--    Junta la fila base, sus subtipos y la fecha de cada etapa (de pedido_historial).
+--    También se puede escribir en ella: los triggers INSTEAD OF reparten cada INSERT/UPDATE
+--    entre las tablas. Así el backend sigue trabajando con "un pedido = una fila".
+--    direccion_entrega nunca es nula en la vista: sin dirección muestra un texto
+--    ("Recoge en el local" o "Venta en mostrador").
+--    Las columnas fecha_* de etapa son de solo lectura: lo que se escriba en ellas se ignora.
+-- ---------------------------------------------------------------------
+CREATE OR REPLACE VIEW v_pedidos AS
+SELECT
+    p.id_pedido,
+    p.canal,
+    (SELECT pc.cliente_id FROM pedido_cliente pc WHERE pc.pedido_id = p.id_pedido)       AS cliente_id,
+    (SELECT sc.nombre FROM pedido_sin_cuenta sc WHERE sc.pedido_id = p.id_pedido)        AS nombre_comprador,
+    p.distribuidor_id,
+    p.estatus,
+    p.tipo_entrega,
+    COALESCE((SELECT e.direccion FROM pedido_entrega_domicilio e WHERE e.pedido_id = p.id_pedido),
+             CASE p.canal WHEN 'MOSTRADOR' THEN 'Venta en mostrador' ELSE 'Recoge en el local' END)
+                                                                                         AS direccion_entrega,
+    (SELECT pr.fecha_estimada FROM pedido_programacion pr WHERE pr.pedido_id = p.id_pedido) AS fecha_entrega_estimada,
+    p.fecha_realizacion,
+    (SELECT max(h.fecha) FROM pedido_historial h
+      WHERE h.pedido_id = p.id_pedido AND h.estatus_nuevo = 'POR_VALIDAR')               AS fecha_por_validar,
+    (SELECT max(h.fecha) FROM pedido_historial h
+      WHERE h.pedido_id = p.id_pedido AND h.estatus_nuevo = 'EN_PROCESO')                AS fecha_en_proceso,
+    (SELECT max(h.fecha) FROM pedido_historial h
+      WHERE h.pedido_id = p.id_pedido AND h.estatus_nuevo = 'EN_ENVIO')                  AS fecha_en_envio,
+    (SELECT max(h.fecha) FROM pedido_historial h
+      WHERE h.pedido_id = p.id_pedido AND h.estatus_nuevo = 'ENTREGADO')                 AS fecha_entrega_real,
+    (SELECT max(h.fecha) FROM pedido_historial h
+      WHERE h.pedido_id = p.id_pedido AND h.estatus_nuevo = 'CANCELADO')                 AS fecha_cancelacion,
+    (SELECT c.cancelado_por FROM pedido_cancelacion c WHERE c.pedido_id = p.id_pedido)   AS cancelado_por,
+    (SELECT c.motivo FROM pedido_cancelacion c WHERE c.pedido_id = p.id_pedido)          AS motivo_cancelacion,
+    p.fecha_actualizacion
+FROM pedidos p;
+
+COMMENT ON VIEW v_pedidos IS 'Pedido completo en una fila (base + subtipos + fechas de etapa). Admite INSERT y UPDATE.';
+
+CREATE OR REPLACE FUNCTION tg_v_pedidos_insertar() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    v pedidos%ROWTYPE;
+BEGIN
+    INSERT INTO pedidos (id_pedido, canal, distribuidor_id, estatus, tipo_entrega, fecha_realizacion)
+    VALUES (COALESCE(NEW.id_pedido, gen_random_uuid()), COALESCE(NEW.canal, 'EN_LINEA'),
+            NEW.distribuidor_id, COALESCE(NEW.estatus, 'PENDIENTE'),
+            COALESCE(NEW.tipo_entrega, 'DOMICILIO'), COALESCE(NEW.fecha_realizacion, CURRENT_TIMESTAMP))
+    RETURNING * INTO v;   -- ya con la clasificación de tg_pedidos_venta_directa
+
+    IF NEW.cliente_id IS NOT NULL THEN
+        INSERT INTO pedido_cliente (pedido_id, cliente_id) VALUES (v.id_pedido, NEW.cliente_id);
+    ELSIF v.canal = 'MOSTRADOR' THEN
+        INSERT INTO pedido_sin_cuenta (pedido_id, nombre)
+        VALUES (v.id_pedido, COALESCE(NULLIF(TRIM(NEW.nombre_comprador), ''), 'Público general'));
+    END IF;
+    IF v.tipo_entrega = 'DOMICILIO' THEN
+        INSERT INTO pedido_entrega_domicilio (pedido_id, direccion) VALUES (v.id_pedido, NEW.direccion_entrega);
+    END IF;
+    IF v.canal = 'EN_LINEA' AND NEW.fecha_entrega_estimada IS NOT NULL THEN
+        INSERT INTO pedido_programacion (pedido_id, fecha_estimada)
+        VALUES (v.id_pedido, NEW.fecha_entrega_estimada);
+    END IF;
+    IF v.estatus = 'CANCELADO' THEN
+        INSERT INTO pedido_cancelacion (pedido_id, cancelado_por, motivo)
+        VALUES (v.id_pedido, NEW.cancelado_por, NULLIF(TRIM(NEW.motivo_cancelacion), ''));
+    END IF;
+
+    SELECT * INTO NEW FROM v_pedidos WHERE id_pedido = v.id_pedido;
+    RETURN NEW;
+END $$;
+
+CREATE OR REPLACE FUNCTION tg_v_pedidos_actualizar() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.id_pedido IS DISTINCT FROM OLD.id_pedido THEN
+        RAISE EXCEPTION 'El id de un pedido no cambia' USING ERRCODE = 'check_violation';
+    END IF;
+
+    UPDATE pedidos
+       SET canal = NEW.canal, distribuidor_id = NEW.distribuidor_id,
+           tipo_entrega = NEW.tipo_entrega, fecha_realizacion = NEW.fecha_realizacion
+     WHERE id_pedido = OLD.id_pedido
+       AND (canal, distribuidor_id, tipo_entrega, fecha_realizacion)
+           IS DISTINCT FROM (NEW.canal, NEW.distribuidor_id, NEW.tipo_entrega, NEW.fecha_realizacion);
+
+    -- Comprador
+    IF NEW.cliente_id IS DISTINCT FROM OLD.cliente_id THEN
+        IF NEW.cliente_id IS NULL THEN
+            DELETE FROM pedido_cliente WHERE pedido_id = OLD.id_pedido;
+        ELSE
+            INSERT INTO pedido_cliente (pedido_id, cliente_id) VALUES (OLD.id_pedido, NEW.cliente_id)
+            ON CONFLICT (pedido_id) DO UPDATE SET cliente_id = EXCLUDED.cliente_id;
+            DELETE FROM pedido_sin_cuenta WHERE pedido_id = OLD.id_pedido;
+        END IF;
+    END IF;
+    IF NEW.nombre_comprador IS DISTINCT FROM OLD.nombre_comprador AND NEW.nombre_comprador IS NOT NULL THEN
+        INSERT INTO pedido_sin_cuenta (pedido_id, nombre) VALUES (OLD.id_pedido, NEW.nombre_comprador)
+        ON CONFLICT (pedido_id) DO UPDATE SET nombre = EXCLUDED.nombre;
+    END IF;
+
+    -- Entrega
+    IF NEW.tipo_entrega = 'DOMICILIO' THEN
+        IF NEW.direccion_entrega IS DISTINCT FROM OLD.direccion_entrega
+           OR NEW.tipo_entrega IS DISTINCT FROM OLD.tipo_entrega THEN
+            INSERT INTO pedido_entrega_domicilio (pedido_id, direccion)
+            VALUES (OLD.id_pedido, NEW.direccion_entrega)
+            ON CONFLICT (pedido_id) DO UPDATE SET direccion = EXCLUDED.direccion;
+        END IF;
+    ELSE
+        DELETE FROM pedido_entrega_domicilio WHERE pedido_id = OLD.id_pedido;
+    END IF;
+
+    -- Programación
+    IF NEW.fecha_entrega_estimada IS DISTINCT FROM OLD.fecha_entrega_estimada THEN
+        IF NEW.fecha_entrega_estimada IS NULL THEN
+            DELETE FROM pedido_programacion WHERE pedido_id = OLD.id_pedido;
+        ELSIF NEW.canal = 'EN_LINEA' THEN
+            INSERT INTO pedido_programacion (pedido_id, fecha_estimada)
+            VALUES (OLD.id_pedido, NEW.fecha_entrega_estimada)
+            ON CONFLICT (pedido_id) DO UPDATE SET fecha_estimada = EXCLUDED.fecha_estimada;
+        END IF;
+    END IF;
+
+    -- Cancelación
+    IF NEW.estatus = 'CANCELADO'
+       AND (OLD.estatus <> 'CANCELADO'
+            OR (NEW.cancelado_por, NEW.motivo_cancelacion)
+               IS DISTINCT FROM (OLD.cancelado_por, OLD.motivo_cancelacion)) THEN
+        INSERT INTO pedido_cancelacion (pedido_id, cancelado_por, motivo)
+        VALUES (OLD.id_pedido, NEW.cancelado_por, NULLIF(TRIM(NEW.motivo_cancelacion), ''))
+        ON CONFLICT (pedido_id) DO UPDATE SET cancelado_por = EXCLUDED.cancelado_por,
+                                              motivo = EXCLUDED.motivo;
+    END IF;
+
+    -- Estatus al final: dispara la bitácora y las reglas de estados finales
+    IF NEW.estatus IS DISTINCT FROM OLD.estatus THEN
+        UPDATE pedidos SET estatus = NEW.estatus WHERE id_pedido = OLD.id_pedido;
+    END IF;
+
+    SELECT * INTO NEW FROM v_pedidos WHERE id_pedido = OLD.id_pedido;
+    RETURN NEW;
+END $$;
+
+DROP TRIGGER IF EXISTS trg_v_pedidos_insertar ON v_pedidos;
+CREATE TRIGGER trg_v_pedidos_insertar
+    INSTEAD OF INSERT ON v_pedidos
+    FOR EACH ROW EXECUTE FUNCTION tg_v_pedidos_insertar();
+
+DROP TRIGGER IF EXISTS trg_v_pedidos_actualizar ON v_pedidos;
+CREATE TRIGGER trg_v_pedidos_actualizar
+    INSTEAD OF UPDATE ON v_pedidos
+    FOR EACH ROW EXECUTE FUNCTION tg_v_pedidos_actualizar();

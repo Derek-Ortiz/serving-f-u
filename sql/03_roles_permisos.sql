@@ -26,8 +26,14 @@ GRANT SELECT, INSERT, UPDATE ON distribuidores, clientes TO app_backend;
 -- Catálogo y lotes: el distribuidor los administra (borrar solo lo que nunca se pidió)
 GRANT SELECT, INSERT, UPDATE, DELETE ON productos, stock, productos_stock TO app_backend;
 
--- Pedidos y pagos: se crean y cambian de estado, pero no se borran (son el historial de ventas)
-GRANT SELECT, INSERT, UPDATE ON pedidos, detalle_pedidos, pagos TO app_backend;
+-- Pedidos y pagos: se crean y cambian de estado, pero no se borran (son el historial de ventas).
+-- v_pedidos es la vista de escritura del backend; sus triggers escriben en las tablas de abajo.
+GRANT SELECT, INSERT, UPDATE ON pedidos, v_pedidos, detalle_pedidos, pagos TO app_backend;
+GRANT SELECT, INSERT, UPDATE ON pedido_cliente, pedido_sin_cuenta, pedido_entrega_domicilio,
+                                pedido_programacion, pedido_cancelacion TO app_backend;
+-- Un subtipo se quita cuando el pedido cambia de caso (por ejemplo, de domicilio a recoger)
+GRANT DELETE ON pedido_cliente, pedido_sin_cuenta, pedido_entrega_domicilio,
+                pedido_programacion TO app_backend;
 GRANT SELECT, INSERT, UPDATE, DELETE ON detalle_pedido_lotes TO app_backend;
 
 -- Bitácora: solo lectura (la escribe el trigger)

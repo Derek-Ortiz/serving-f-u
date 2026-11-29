@@ -73,7 +73,7 @@ jobs:
         env:
           PGUSER: app_backend
           PGPASSWORD: ci123
-        run: psql -d nueva -v ON_ERROR_STOP=1 -q -c "SELECT count(*) FROM pedidos" -c "SELECT count(*) FROM pagos"
+        run: psql -d nueva -v ON_ERROR_STOP=1 -q -c "SELECT count(*) FROM pedidos" -c "SELECT count(*) FROM v_pedidos" -c "SELECT count(*) FROM pagos"
 
   # ------------------------------------------------------------------
   # 2. CD: despliegue por SSH en la EC2 del backend (salto por la EC2 del front)

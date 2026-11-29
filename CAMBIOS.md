@@ -63,8 +63,9 @@ Para que el backend actual funcione sin cambios:
 
 El backend **ya funciona** con esta base tal como está. Para usar los campos nuevos falta:
 
-1. **Modelos**: agregar `canal`, `tipo_entrega`, `nombre_comprador`, `fecha_por_validar`, `fecha_en_proceso`, `fecha_en_envio` (Pedido); `cantidad_inicial`
-   (Stock); `nombre_encargado`, `direccion_predeterminada` (Cliente), y hacer opcional `Pedido.cliente_id`.
+1. **Modelos**: `Pedido` usa la vista `v_pedidos` (migración 004); agregarle `canal`, `tipo_entrega`, `nombre_comprador`,
+   `fecha_por_validar`, `fecha_en_proceso`, `fecha_en_envio`; `cantidad_inicial` (Stock); `nombre_encargado`,
+   `direccion_predeterminada` (Cliente), y hacer opcional `Pedido.cliente_id`.
 2. **Crear pedidos**: enviar `canal` (`EN_LINEA` en `POST /pedidos`, `MOSTRADOR` en `/pedidos/manual-cobro-unico`)
    y `tipo_entrega`. Hoy la venta directa ya queda como `MOSTRADOR` (la base la reconoce) y todo pedido como `DOMICILIO`.
 3. **Venta de mostrador sin cuenta**: dejar `cliente_id` en nulo y usar `nombre_comprador`, en lugar del cliente
@@ -96,3 +97,30 @@ El backend **ya funciona** con esta base tal como está. Para usar los campos nu
 - `pedidos.canal` solo admite `EN_LINEA` y `MOSTRADOR`: la aplicación no contempla pedidos capturados a mano
   por el distribuidor.
 - Si existiera algún pedido `MANUAL`, la migración lo pasa a `EN_LINEA` (seguía el mismo flujo de anticipo y saldo).
+
+## Migración 004 · Pedidos sin columnas opcionales
+
+`pedidos` tenía 11 columnas que solo aplicaban en ciertos casos y unos 15 CHECKs para mantenerlas coherentes.
+Se separaron (generalización / especialización) y las fechas de etapa salen de la bitácora:
+
+| Antes (columna de `pedidos`) | Ahora | Columnas |
+|---|---|---|
+| `cliente_id` | `pedido_cliente` | `cliente_id NOT NULL` |
+| `nombre_comprador` | `pedido_sin_cuenta` (solo MOSTRADOR) | `nombre NOT NULL` |
+| `direccion_entrega` | `pedido_entrega_domicilio` (solo DOMICILIO) | `direccion NOT NULL` |
+| `fecha_entrega_estimada` | `pedido_programacion` (solo EN_LINEA) | `fecha_estimada NOT NULL` |
+| `cancelado_por`, `motivo_cancelacion` | `pedido_cancelacion` (solo CANCELADO) | `cancelado_por NOT NULL`, `motivo` |
+| `fecha_por_validar` … `fecha_cancelacion` | `pedido_historial` | ya existía; la vista toma la fecha de cada etapa |
+
+- **Reglas:** las llaves compuestas `(pedido_id, canal | tipo_entrega | estatus)` impiden ligar un subtipo al caso
+  equivocado. Un trigger diferido (`validar_pedido`) revisa al confirmar que exista el que corresponde: un
+  comprador, la dirección si es a domicilio, la fecha estimada desde EN_PROCESO y la cancelación si está cancelado.
+- **Única columna opcional que queda:** `pedido_cancelacion.motivo`, que de verdad es opcional (solo el
+  distribuidor está obligado a darlo).
+- **Mostrador:** ahora se exige también `tipo_entrega = EN_LOCAL`, y una venta de mostrador ya no guarda fecha
+  estimada (nace entregada).
+- **Vista `v_pedidos`:** devuelve el pedido con las columnas de antes y admite `INSERT`/`UPDATE` (triggers
+  `INSTEAD OF`). Sin dirección muestra «Recoge en el local» o «Venta en mostrador».
+- **Backend:** solo cambia el modelo `Pedido` para usar la vista (`__tablename__ = "v_pedidos"`). Mientras siga
+  usando el cliente genérico «Venta de mostrador», esas ventas quedan en `pedido_cliente`; para usar
+  `pedido_sin_cuenta` basta con no enviar `cliente_id` en una venta de mostrador.

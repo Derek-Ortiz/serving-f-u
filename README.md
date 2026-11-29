@@ -8,13 +8,14 @@ migraciones, sus respaldos y su despliegue. El backend
 .
 ├── sql/
 │   ├── 01_esquema.sql              # tablas, restricciones, índices y comentarios (versión actual completa)
-│   ├── 02_funciones_triggers.sql   # fechas por etapa, bitácora, cantidad inicial, validaciones (repetible)
+│   ├── 02_funciones_triggers.sql   # bitácora, subtipos, vista v_pedidos, validaciones (repetible)
 │   ├── 03_roles_permisos.sql       # usuario app_backend con permisos mínimos (repetible)
 │   └── 04_pruebas.sql              # comprobaciones del esquema (no deja datos)
 ├── migraciones/
 │   ├── 001_desde_1.0.0.sql         # de la base que tenía el backend a la versión actual
 │   ├── 002_venta_sin_stock.sql     # el stock de un lote puede quedar en negativo
-│   └── 003_sin_canal_manual.sql    # canal solo EN_LINEA o MOSTRADOR
+│   ├── 003_sin_canal_manual.sql    # canal solo EN_LINEA o MOSTRADOR
+│   └── 004_pedidos_subtipos.sql    # pedidos sin columnas opcionales (subtipos + bitácora)
 ├── deploy/
 │   ├── docker-compose.prod.yml     # contenedor sfy-db (se copia a /opt/sfy-db)
 │   ├── deploy-db.sh                # lo ejecuta el pipeline en la EC2 del backend
@@ -41,6 +42,24 @@ EC2 backend
 - En cada despliegue se sincroniza la contraseña de `app_backend` con la del `.env`.
 - Postgres no publica ningún puerto: solo lo alcanzan los contenedores de la red `sfy-red`.
 
+## Pedidos: tabla base, subtipos y vista
+
+`pedidos` guarda solo lo que todo pedido tiene; cada dato que depende del caso vive en su propia tabla, donde
+es obligatorio:
+
+| Tabla | Cuándo tiene fila | Qué guarda |
+|---|---|---|
+| `pedido_cliente` | Siempre en `EN_LINEA`; en `MOSTRADOR` si el comprador tiene cuenta | `cliente_id` |
+| `pedido_sin_cuenta` | Solo `MOSTRADOR` sin cuenta | `nombre` (por defecto «Público general») |
+| `pedido_entrega_domicilio` | Solo `tipo_entrega = DOMICILIO` | `direccion` |
+| `pedido_programacion` | `EN_LINEA` desde `EN_PROCESO` | `fecha_estimada` |
+| `pedido_cancelacion` | Solo `CANCELADO` | `cancelado_por`, `motivo` |
+| `pedido_historial` | Cada cambio de estatus (trigger) | la fecha de cada etapa |
+
+Las llaves compuestas impiden ligar un subtipo al caso equivocado y un trigger diferido revisa, al confirmar,
+que no falte el que corresponde. **El backend lee y escribe en la vista `v_pedidos`**, que devuelve el pedido
+en una fila (con la forma de antes) y reparte cada `INSERT`/`UPDATE` entre las tablas.
+
 ## Migraciones
 
 `deploy/migrar.sh` revisa el estado de la base y hace solo lo necesario:
@@ -54,7 +73,7 @@ EC2 backend
 Siempre al final vuelve a cargar `02` y `03` (son repetibles). Cada migración corre en una transacción: si
 falla, el despliegue se detiene, la base queda como estaba y la migración no se marca.
 
-**Para cambiar la base:** agrega `migraciones/002_descripcion.sql` con el cambio (dentro de
+**Para cambiar la base:** agrega `migraciones/005_descripcion.sql` con el cambio (dentro de
 `BEGIN; … COMMIT;`) y actualiza también `sql/01_esquema.sql` para que una base nueva quede igual. El CI
 comprueba los dos caminos.
 
