@@ -359,3 +359,43 @@ DROP TRIGGER IF EXISTS trg_v_pedidos_actualizar ON v_pedidos;
 CREATE TRIGGER trg_v_pedidos_actualizar
     INSTEAD OF UPDATE ON v_pedidos
     FOR EACH ROW EXECUTE FUNCTION tg_v_pedidos_actualizar();
+
+CREATE OR REPLACE FUNCTION tg_pedidos_stock_al_despachar() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    producto TEXT;
+BEGIN
+    SELECT pr.nombre INTO producto
+    FROM detalle_pedidos dp
+    JOIN productos pr ON pr.id_producto = dp.producto_id
+    LEFT JOIN (SELECT producto_id, sum(cantidad) AS asignado
+               FROM detalle_pedido_lotes
+               WHERE pedido_id = NEW.id_pedido
+               GROUP BY producto_id) a ON a.producto_id = dp.producto_id
+    WHERE dp.pedido_id = NEW.id_pedido AND COALESCE(a.asignado, 0) < dp.cantidad
+    LIMIT 1;
+    IF FOUND THEN
+        RAISE EXCEPTION 'Stock insuficiente de «%»: el pedido no puede salir de preparación sin todas sus unidades', producto
+            USING ERRCODE = 'check_violation';
+    END IF;
+
+    SELECT pr.nombre INTO producto
+    FROM detalle_pedido_lotes dpl
+    JOIN stock s ON s.id_stock = dpl.stock_id
+    JOIN productos pr ON pr.id_producto = dpl.producto_id
+    WHERE dpl.pedido_id = NEW.id_pedido AND s.stock < 0
+    LIMIT 1;
+    IF FOUND THEN
+        RAISE EXCEPTION 'Stock insuficiente de «%»: un lote asignado al pedido quedó en negativo', producto
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NULL;
+END $$;
+
+DROP TRIGGER IF EXISTS trg_pedidos_stock_al_despachar ON pedidos;
+CREATE CONSTRAINT TRIGGER trg_pedidos_stock_al_despachar
+    AFTER UPDATE OF estatus ON pedidos
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW
+    WHEN (OLD.estatus = 'EN_PROCESO' AND NEW.estatus IN ('EN_ENVIO', 'ENTREGADO'))
+    EXECUTE FUNCTION tg_pedidos_stock_al_despachar();

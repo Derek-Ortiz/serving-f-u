@@ -153,6 +153,28 @@ BEGIN
     SELECT count(*) INTO n FROM pedido_historial WHERE pedido_id = ped;
     PERFORM pg_temp.ok(n = 5, format('bitácora: creación + 4 cambios (hay %s)', n));
 
+    INSERT INTO pedidos (distribuidor_id) VALUES (d) RETURNING id_pedido INTO ped;
+    INSERT INTO pedido_cliente (pedido_id, cliente_id) VALUES (ped, c);
+    INSERT INTO pedido_entrega_domicilio (pedido_id, direccion) VALUES (ped, 'Calle Stock 1');
+    INSERT INTO pedido_programacion (pedido_id, fecha_estimada) VALUES (ped, now() + interval '1 day');
+    INSERT INTO detalle_pedidos (pedido_id, producto_id, cantidad, precio_unitario) VALUES (ped, p, 5, 350.50);
+    UPDATE pedidos SET estatus = 'EN_PROCESO' WHERE id_pedido = ped;
+    PERFORM pg_temp.verificar('en preparación todavía sin stock asignado');
+    PERFORM pg_temp.debe_fallar(format($q$UPDATE pedidos SET estatus = 'EN_ENVIO' WHERE id_pedido = %L$q$, ped),
+        'sale de preparación sin stock asignado');
+    PERFORM pg_temp.debe_fallar(format($q$UPDATE pedidos SET estatus = 'ENTREGADO' WHERE id_pedido = %L$q$, ped),
+        'se entrega desde preparación sin stock asignado');
+    INSERT INTO detalle_pedido_lotes (pedido_id, producto_id, stock_id, cantidad) VALUES (ped, p, s2, 2);
+    PERFORM pg_temp.debe_fallar(format($q$UPDATE pedidos SET estatus = 'EN_ENVIO' WHERE id_pedido = %L$q$, ped),
+        'sale de preparación con stock incompleto');
+    UPDATE detalle_pedido_lotes SET cantidad = 5 WHERE pedido_id = ped;
+    UPDATE stock SET stock = -1 WHERE id_stock = s2;
+    PERFORM pg_temp.debe_fallar(format($q$UPDATE pedidos SET estatus = 'EN_ENVIO' WHERE id_pedido = %L$q$, ped),
+        'sale de preparación con un lote en negativo');
+    UPDATE stock SET stock = 15 WHERE id_stock = s2;
+    UPDATE pedidos SET estatus = 'EN_ENVIO' WHERE id_pedido = ped;
+    PERFORM pg_temp.verificar('sale de preparación con todo su stock');
+
     PERFORM pg_temp.debe_fallar(format($q$INSERT INTO pedidos (canal, distribuidor_id, tipo_entrega)
         VALUES ('MOSTRADOR', %L, 'EN_LOCAL')$q$, d), 'venta de mostrador que no nace entregada');
     PERFORM pg_temp.debe_fallar(format($q$INSERT INTO pedidos (canal, distribuidor_id, estatus)
