@@ -23,7 +23,6 @@ migraciones, sus respaldos y su despliegue. El backend
 │   ├── migrar.sh                   # aplica lo que falte según el estado de la base
 │   └── backup.sh                   # respaldo completo a S3 (cron cada hora)
 ├── tests/squema-1.0.0.sql          # esquema anterior, solo para probar la migración en el CI
-├── CAMBIOS.md                      # qué cambió respecto a la versión 1.0.0 y por qué
 └── .github/workflows/ci-cd.yml
 ```
 
