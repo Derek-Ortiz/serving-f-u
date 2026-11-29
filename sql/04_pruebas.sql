@@ -77,6 +77,13 @@ BEGIN
     UPDATE stock SET stock = 15 WHERE id_stock = s1;
     PERFORM pg_temp.ok((SELECT cantidad_inicial FROM stock WHERE id_stock = s1) = 15,
         'un ajuste por encima de la inicial la sube');
+    UPDATE stock SET stock = -3 WHERE id_stock = s1;
+    PERFORM pg_temp.ok((SELECT stock FROM stock WHERE id_stock = s1) = -3,
+        'se puede vender sin stock (el lote queda en negativo)');
+    PERFORM pg_temp.ok((SELECT cantidad_inicial FROM stock WHERE id_stock = s1) = 15,
+        'vender sin stock no cambia la inicial');
+    PERFORM pg_temp.debe_fallar(format($q$INSERT INTO stock (stock, caducidad) VALUES (0, now())$q$),
+        'un lote nuevo se registra con al menos una unidad');
     UPDATE stock SET stock = 10 WHERE id_stock = s1;
     PERFORM pg_temp.debe_fallar(format($q$INSERT INTO productos_stock (id_producto, stock_id)
         VALUES (%L, %L)$q$, p2, s1), 'un lote ligado a dos productos');

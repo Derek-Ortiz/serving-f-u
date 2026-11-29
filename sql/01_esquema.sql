@@ -85,7 +85,7 @@ CREATE UNIQUE INDEX ux_productos_no_duplicados
 -- Un lote (stock) es una cantidad de un producto con una misma caducidad
 CREATE TABLE stock (
     id_stock         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    stock            INT NOT NULL CHECK (stock >= 0),                 -- unidades disponibles hoy
+    stock            INT NOT NULL,   -- unidades disponibles hoy; negativo = vendido sin stock (por surtir)
     cantidad_inicial INT NOT NULL CHECK (cantidad_inicial > 0),       -- la llena un trigger
     caducidad        TIMESTAMP NOT NULL,                              -- UTC sin zona
     CHECK (stock <= cantidad_inicial)
@@ -255,6 +255,7 @@ CREATE INDEX ix_pedido_historial_pedido    ON pedido_historial (pedido_id, fecha
 COMMENT ON TABLE clientes IS 'Cafeterías (un negocio = una cuenta).';
 COMMENT ON COLUMN clientes.nombre IS 'Nombre del negocio (la cafetería).';
 COMMENT ON COLUMN clientes.direccion_predeterminada IS 'Dirección del registro; cada pedido guarda la suya en direccion_entrega.';
+COMMENT ON COLUMN stock.stock IS 'Unidades disponibles. Puede quedar negativo: se vendió más de lo que había y queda por surtir.';
 COMMENT ON COLUMN stock.cantidad_inicial IS 'Unidades con las que se registró el lote (barra de disponibilidad).';
 COMMENT ON COLUMN pedidos.canal IS 'EN_LINEA (app), MANUAL (capturado por el distribuidor) o MOSTRADOR (venta directa, un solo pago).';
 COMMENT ON COLUMN pedidos.nombre_comprador IS 'Nombre del comprador sin cuenta en una venta de mostrador.';

@@ -82,3 +82,14 @@ El backend **ya funciona** con esta base tal como está. Para usar los campos nu
 - Método de pago: agregar la opción **Tarjeta** al registrar la liquidación y la venta de mostrador.
 - Orden manual: el formulario captura el nombre del cliente en texto libre; para `MOSTRADOR` va a
   `nombre_comprador`, para `MANUAL` debe elegirse un cliente registrado (por correo).
+
+## Migración 002 · Vender sin stock
+
+- Se quitó `CHECK (stock >= 0)` de la tabla `stock`. Antes la base rechazaba cualquier venta mayor a lo
+  disponible; ahora el lote puede quedar en negativo y ese número son las unidades vendidas por surtir.
+- Al cancelar un pedido el backend devuelve las unidades y el lote vuelve a subir, igual que antes.
+- Se conserva `cantidad_inicial > 0`: un lote nuevo se registra con al menos 1 unidad.
+- **Backend:** `reservar_stock` en `app/services/pedidos.py` todavía responde "Stock insuficiente" y solo toma
+  lotes con `stock > 0`. Para vender sin stock hay que quitar esa validación y cargar el faltante a un lote
+  del producto (por ejemplo, el de caducidad más lejana).
+
