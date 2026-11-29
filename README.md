@@ -13,7 +13,8 @@ migraciones, sus respaldos y su despliegue. El backend
 │   └── 04_pruebas.sql              # comprobaciones del esquema (no deja datos)
 ├── migraciones/
 │   ├── 001_desde_1.0.0.sql         # de la base que tenía el backend a la versión actual
-│   └── 002_venta_sin_stock.sql     # el stock de un lote puede quedar en negativo
+│   ├── 002_venta_sin_stock.sql     # el stock de un lote puede quedar en negativo
+│   └── 003_sin_canal_manual.sql    # canal solo EN_LINEA o MOSTRADOR
 ├── deploy/
 │   ├── docker-compose.prod.yml     # contenedor sfy-db (se copia a /opt/sfy-db)
 │   ├── deploy-db.sh                # lo ejecuta el pipeline en la EC2 del backend

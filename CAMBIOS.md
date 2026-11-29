@@ -4,8 +4,8 @@
 
 | Cambio | Antes | Ahora |
 |---|---|---|
-| `pedidos.canal` (nuevo) | No se distinguía cómo se hizo la venta; la de mostrador se reconocía porque no tenía anticipo. | `EN_LINEA` (app), `MANUAL` (capturado por el distribuidor) o `MOSTRADOR` (venta directa). |
-| `pedidos.cliente_id` | Obligatorio: el backend inventa un cliente falso «Venta de mostrador» con correo `.invalid`. | Opcional **solo** en `MOSTRADOR`. Una regla impide pedidos en línea o manuales sin cliente. |
+| `pedidos.canal` (nuevo) | No se distinguía cómo se hizo la venta; la de mostrador se reconocía porque no tenía anticipo. | `EN_LINEA` (app) o `MOSTRADOR` (venta directa). |
+| `pedidos.cliente_id` | Obligatorio: el backend inventa un cliente falso «Venta de mostrador» con correo `.invalid`. | Opcional **solo** en `MOSTRADOR`. Una regla impide pedidos en línea sin cliente. |
 | `pedidos.nombre_comprador` (nuevo) | El nombre del comprador sin cuenta se guardaba en `direccion_entrega`. | Columna propia para el comprador de mostrador. |
 | `pedidos.tipo_entrega` (nuevo) | Recoger en el local se deducía del flujo (`EN_PROCESO` → `ENTREGADO`). | `DOMICILIO` o `EN_LOCAL` (el diseño tiene "domicilio" y "entrega en local" con fecha). |
 | `pedidos.direccion_entrega` | Obligatoria siempre (en mostrador se llenaba con "Venta en mostrador"). | Obligatoria solo si `tipo_entrega = 'DOMICILIO'`. |
@@ -65,9 +65,8 @@ El backend **ya funciona** con esta base tal como está. Para usar los campos nu
 
 1. **Modelos**: agregar `canal`, `tipo_entrega`, `nombre_comprador`, `fecha_por_validar`, `fecha_en_proceso`, `fecha_en_envio` (Pedido); `cantidad_inicial`
    (Stock); `nombre_encargado`, `direccion_predeterminada` (Cliente), y hacer opcional `Pedido.cliente_id`.
-2. **Crear pedidos**: enviar `canal` (`EN_LINEA` en `POST /pedidos`, `MANUAL` en `/pedidos/manual`,
-   `MOSTRADOR` en `/pedidos/manual-cobro-unico`) y `tipo_entrega`. Hoy la venta directa ya queda como
-   `MOSTRADOR` (la base la reconoce), pero la orden manual queda como `EN_LINEA` y todo pedido como `DOMICILIO`.
+2. **Crear pedidos**: enviar `canal` (`EN_LINEA` en `POST /pedidos`, `MOSTRADOR` en `/pedidos/manual-cobro-unico`)
+   y `tipo_entrega`. Hoy la venta directa ya queda como `MOSTRADOR` (la base la reconoce) y todo pedido como `DOMICILIO`.
 3. **Venta de mostrador sin cuenta**: dejar `cliente_id` en nulo y usar `nombre_comprador`, en lugar del cliente
    falso «Venta de mostrador». `_armar` debe aceptar pedidos sin cliente.
 4. **Tarjeta**: admitir `TARJETA` en `LiquidacionIn` y `PedidoManualCobroUnicoIn`.
@@ -80,8 +79,7 @@ El backend **ya funciona** con esta base tal como está. Para usar los campos nu
 
 - Teléfono: la BD y el backend aceptan exactamente 10 dígitos; el registro del frontend permite de 10 a 15 y `+`.
 - Método de pago: agregar la opción **Tarjeta** al registrar la liquidación y la venta de mostrador.
-- Orden manual: el formulario captura el nombre del cliente en texto libre; para `MOSTRADOR` va a
-  `nombre_comprador`, para `MANUAL` debe elegirse un cliente registrado (por correo).
+- Venta de mostrador: el nombre del cliente en texto libre va a `nombre_comprador`.
 
 ## Migración 002 · Vender sin stock
 
@@ -93,3 +91,8 @@ El backend **ya funciona** con esta base tal como está. Para usar los campos nu
   lotes con `stock > 0`. Para vender sin stock hay que quitar esa validación y cargar el faltante a un lote
   del producto (por ejemplo, el de caducidad más lejana).
 
+## Migración 003 · Sin canal MANUAL
+
+- `pedidos.canal` solo admite `EN_LINEA` y `MOSTRADOR`: la aplicación no contempla pedidos capturados a mano
+  por el distribuidor.
+- Si existiera algún pedido `MANUAL`, la migración lo pasa a `EN_LINEA` (seguía el mismo flujo de anticipo y saldo).

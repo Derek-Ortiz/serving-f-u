@@ -104,8 +104,6 @@ CREATE TABLE productos_stock (
 -- ---------------------------------------------------------------------
 -- canal:
 --   EN_LINEA  la cafetería compra desde la app: anticipo + saldo contra entrega.
---   MANUAL    el distribuidor captura el pedido de un cliente registrado (por ejemplo por
---             teléfono): mismo flujo que EN_LINEA.
 --   MOSTRADOR venta directa en el local: un solo pago por el total, nace ENTREGADO.
 --             El comprador puede no tener cuenta (cliente_id nulo, nombre_comprador opcional).
 -- tipo_entrega:
@@ -113,7 +111,7 @@ CREATE TABLE productos_stock (
 CREATE TABLE pedidos (
     id_pedido              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     canal                  VARCHAR(10) NOT NULL DEFAULT 'EN_LINEA'
-                           CHECK (canal IN ('EN_LINEA', 'MANUAL', 'MOSTRADOR')),
+                           CHECK (canal IN ('EN_LINEA', 'MOSTRADOR')),
     cliente_id             UUID REFERENCES clientes(id_cliente),
     nombre_comprador       VARCHAR(200) CHECK (TRIM(nombre_comprador) <> ''),
     distribuidor_id        UUID NOT NULL REFERENCES distribuidores(id_distribuidor),
@@ -181,7 +179,7 @@ CREATE TABLE detalle_pedido_lotes (
 -- ---------------------------------------------------------------------
 -- Pagos
 -- ---------------------------------------------------------------------
--- EN_LINEA / MANUAL: ANTICIPO (siempre transferencia) + FINAL (saldo contra entrega).
+-- EN_LINEA: ANTICIPO (siempre transferencia) + FINAL (saldo contra entrega).
 -- MOSTRADOR: un solo pago FINAL por el total, ya CONFIRMADO, sin ANTICIPO (lo valida un trigger).
 -- metodo: TRANSFERENCIA exige comprobante; EFECTIVO y TARJETA (terminal en el local) no.
 CREATE TABLE pagos (
@@ -257,7 +255,7 @@ COMMENT ON COLUMN clientes.nombre IS 'Nombre del negocio (la cafetería).';
 COMMENT ON COLUMN clientes.direccion_predeterminada IS 'Dirección del registro; cada pedido guarda la suya en direccion_entrega.';
 COMMENT ON COLUMN stock.stock IS 'Unidades disponibles. Puede quedar negativo: se vendió más de lo que había y queda por surtir.';
 COMMENT ON COLUMN stock.cantidad_inicial IS 'Unidades con las que se registró el lote (barra de disponibilidad).';
-COMMENT ON COLUMN pedidos.canal IS 'EN_LINEA (app), MANUAL (capturado por el distribuidor) o MOSTRADOR (venta directa, un solo pago).';
+COMMENT ON COLUMN pedidos.canal IS 'EN_LINEA (app) o MOSTRADOR (venta directa, un solo pago).';
 COMMENT ON COLUMN pedidos.nombre_comprador IS 'Nombre del comprador sin cuenta en una venta de mostrador.';
 COMMENT ON COLUMN pedidos.fecha_realizacion IS 'Etapa PENDIENTE: cuándo se creó el pedido (UTC sin zona).';
 COMMENT ON COLUMN pedidos.fecha_por_validar IS 'Etapa POR_VALIDAR: última vez que se envió el comprobante del anticipo.';

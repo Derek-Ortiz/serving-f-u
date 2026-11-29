@@ -163,9 +163,12 @@ BEGIN
     PERFORM pg_temp.ok((SELECT canal = 'MOSTRADOR' AND tipo_entrega = 'EN_LOCAL' FROM pedidos
         WHERE id_pedido = ped), 'un pedido creado ya entregado se marca como venta de mostrador');
 
+    PERFORM pg_temp.debe_fallar(format($q$INSERT INTO pedidos (canal, cliente_id, distribuidor_id, tipo_entrega)
+        VALUES ('MANUAL', %L, %L, 'EN_LOCAL')$q$, c, d), 'el canal MANUAL ya no existe');
+
     -------------------------------------------------------------- cancelación y reembolso
     INSERT INTO pedidos (canal, cliente_id, distribuidor_id, tipo_entrega)
-    VALUES ('MANUAL', c, d, 'EN_LOCAL') RETURNING id_pedido INTO ped;
+    VALUES ('EN_LINEA', c, d, 'EN_LOCAL') RETURNING id_pedido INTO ped;
     INSERT INTO pagos (pedido_id, tipo, monto, referencia, estado, comprobante_url, fecha_comprobante,
                        fecha_validacion)
     VALUES (ped, 'ANTICIPO', 100, 'SFY-3-A', 'CONFIRMADO', 'https://x/a.jpg', now(), now());

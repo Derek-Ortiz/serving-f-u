@@ -134,7 +134,7 @@ CREATE TRIGGER trg_stock_cantidad_inicial
 -- ---------------------------------------------------------------------
 -- 4. Pagos según el canal del pedido
 --    MOSTRADOR: sin ANTICIPO; su pago FINAL nace CONFIRMADO (venta directa, un solo cobro).
---    EN_LINEA / MANUAL: ANTICIPO por transferencia (lo exige el CHECK de la tabla) y FINAL en
+--    EN_LINEA: ANTICIPO por transferencia (lo exige el CHECK de la tabla) y FINAL en
 --    efectivo, transferencia o tarjeta al entregar.
 -- ---------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION tg_pagos_segun_canal() RETURNS trigger
