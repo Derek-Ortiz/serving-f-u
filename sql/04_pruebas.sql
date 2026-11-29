@@ -54,6 +54,13 @@ BEGIN
         VALUES ('X', 'sin-arroba', 'h', '9600000000')$q$, 'correo inválido');
     PERFORM pg_temp.debe_fallar($q$UPDATE distribuidores SET banco = NULL WHERE correo = 'ana@dulce.com'$q$,
         'datos bancarios incompletos');
+    PERFORM pg_temp.ok((SELECT imagen_url IS NULL FROM clientes WHERE id_cliente = c), 'imagen de cliente opcional');
+    UPDATE clientes SET imagen_url = 'https://x/cafe.png' WHERE id_cliente = c;
+    UPDATE distribuidores SET imagen_url = 'https://x/logo.png' WHERE id_distribuidor = d;
+    PERFORM pg_temp.debe_fallar($q$UPDATE clientes SET imagen_url = '  ' WHERE correo = 'carla@cafe.com'$q$,
+        'imagen de cliente vacía');
+    PERFORM pg_temp.debe_fallar($q$UPDATE distribuidores SET imagen_url = '' WHERE correo = 'ana@dulce.com'$q$,
+        'imagen de distribuidor vacía');
 
     INSERT INTO productos (id_producto, id_distribuidor, nombre, imagen_url, unidad_medida, tamano,
                            precio_unitario, codigo_generado, categoria)

@@ -25,6 +25,7 @@ CREATE TABLE distribuidores (
     porcentaje_anticipo  NUMERIC(5,2) NOT NULL DEFAULT 50
                          CHECK (porcentaje_anticipo > 0 AND porcentaje_anticipo <= 100),
     fecha_registro       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    imagen_url           TEXT CHECK (TRIM(imagen_url) <> ''),
     CHECK ((banco IS NULL) = (titular IS NULL) AND (banco IS NULL) = (clabe IS NULL))
 );
 
@@ -37,7 +38,8 @@ CREATE TABLE clientes (
     contrasena               TEXT NOT NULL,
     telefono                 VARCHAR(10) NOT NULL CHECK (telefono ~ '^[0-9]{10}$'),
     direccion_predeterminada TEXT CHECK (TRIM(direccion_predeterminada) <> ''),
-    fecha_registro           TIMESTAMPTZ NOT NULL DEFAULT now()
+    fecha_registro           TIMESTAMPTZ NOT NULL DEFAULT now(),
+    imagen_url               TEXT CHECK (TRIM(imagen_url) <> '')
 );
 
 CREATE TABLE productos (
