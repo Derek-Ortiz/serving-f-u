@@ -52,8 +52,8 @@
 
 Para que el backend actual funcione sin cambios:
 
-- `pedidos.fecha_realizacion`, `stock.caducidad` y `productos_stock.fecha_registro` siguen como `TIMESTAMP` en
-  UTC (sin zona): el backend las compara con fechas sin zona y fallaría con `TIMESTAMPTZ`.
+- `pedidos.fecha_realizacion`, `stock.caducidad` y `productos_stock.fecha_registro` se conservaron como `TIMESTAMP`
+  en UTC (sin zona) en esta versión; la migración 005 las pasó a `TIMESTAMPTZ`.
 - `cancelado_por` conserva `PROVEEDOR` (el frontend usa la palabra "DISTRIBUIDOR": que la traduzca al mostrar).
 - El cobro de mostrador sigue siendo un pago de tipo `FINAL` sin `ANTICIPO`, como lo registra el backend.
 - La tabla de enlace `productos_stock` se mantiene (el backend la usa en cada consulta de lotes).
@@ -124,3 +124,11 @@ Se separaron (generalización / especialización) y las fechas de etapa salen de
 - **Backend:** solo cambia el modelo `Pedido` para usar la vista (`__tablename__ = "v_pedidos"`). Mientras siga
   usando el cliente genérico «Venta de mostrador», esas ventas quedan en `pedido_cliente`; para usar
   `pedido_sin_cuenta` basta con no enviar `cliente_id` en una venta de mostrador.
+
+## Migración 005 · Todas las fechas con zona horaria
+
+- `pedidos.fecha_realizacion`, `stock.caducidad` y `productos_stock.fecha_registro` pasan de `TIMESTAMP` (UTC por
+  convención) a `TIMESTAMPTZ`, como el resto. Los valores se interpretan como UTC: el instante no cambia.
+- Ya no depende de la zona horaria de la sesión: comparar o restar estas fechas con las demás es exacto.
+- **Backend:** los modelos usan `DateTime(timezone=True)` y el código compara con `datetime.now(UTC)` (ya no
+  quita la zona con `replace(tzinfo=None)`).

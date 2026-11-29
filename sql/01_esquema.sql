@@ -7,8 +7,7 @@
 --
 -- Convenciones
 --   * Dinero: NUMERIC(12,2) en pesos (MXN). Nunca REAL (pierde centavos).
---   * Fechas con zona (TIMESTAMPTZ), salvo tres columnas que el backend maneja como
---     UTC sin zona: pedidos.fecha_realizacion, stock.caducidad y productos_stock.fecha_registro.
+--   * Todas las fechas con zona horaria (TIMESTAMPTZ).
 --   * Correos siempre en minúsculas (el backend los normaliza al registrar).
 -- =====================================================================
 
@@ -87,7 +86,7 @@ CREATE TABLE stock (
     id_stock         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     stock            INT NOT NULL,   -- unidades disponibles hoy; negativo = vendido sin stock (por surtir)
     cantidad_inicial INT NOT NULL CHECK (cantidad_inicial > 0),       -- la llena un trigger
-    caducidad        TIMESTAMP NOT NULL,                              -- UTC sin zona
+    caducidad        TIMESTAMPTZ NOT NULL,
     CHECK (stock <= cantidad_inicial)
 );
 
@@ -96,7 +95,7 @@ CREATE TABLE productos_stock (
     id_producto_stock UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     id_producto       UUID NOT NULL REFERENCES productos(id_producto),
     stock_id          UUID NOT NULL UNIQUE REFERENCES stock(id_stock),
-    fecha_registro    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP     -- UTC sin zona
+    fecha_registro    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 -- ---------------------------------------------------------------------
@@ -130,7 +129,7 @@ CREATE TABLE pedidos (
                                            'EN_ENVIO', 'ENTREGADO', 'CANCELADO')),
     tipo_entrega        VARCHAR(10) NOT NULL DEFAULT 'DOMICILIO'
                         CHECK (tipo_entrega IN ('DOMICILIO', 'EN_LOCAL')),
-    fecha_realizacion   TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,  -- UTC sin zona
+    fecha_realizacion   TIMESTAMPTZ NOT NULL DEFAULT now(),
     fecha_actualizacion TIMESTAMPTZ NOT NULL DEFAULT now(),            -- la mantiene un trigger
 
     -- Destino de las llaves compuestas de los subtipos
@@ -290,7 +289,7 @@ COMMENT ON COLUMN clientes.direccion_predeterminada IS 'Dirección del registro;
 COMMENT ON COLUMN stock.stock IS 'Unidades disponibles. Puede quedar negativo: se vendió más de lo que había y queda por surtir.';
 COMMENT ON COLUMN stock.cantidad_inicial IS 'Unidades con las que se registró el lote (barra de disponibilidad).';
 COMMENT ON COLUMN pedidos.canal IS 'EN_LINEA (app) o MOSTRADOR (venta directa, un solo pago).';
-COMMENT ON COLUMN pedidos.fecha_realizacion IS 'Etapa PENDIENTE: cuándo se creó el pedido (UTC sin zona).';
+COMMENT ON COLUMN pedidos.fecha_realizacion IS 'Etapa PENDIENTE: cuándo se creó el pedido.';
 COMMENT ON TABLE pedido_cliente IS 'Comprador con cuenta. Obligatorio en EN_LINEA.';
 COMMENT ON TABLE pedido_sin_cuenta IS 'Comprador sin cuenta de una venta de mostrador.';
 COMMENT ON TABLE pedido_entrega_domicilio IS 'Dirección de entrega de los pedidos a domicilio.';

@@ -306,7 +306,7 @@ BEGIN
     INSERT INTO pedidos (id_pedido, canal, distribuidor_id, estatus, tipo_entrega, fecha_realizacion)
     VALUES (COALESCE(NEW.id_pedido, gen_random_uuid()), COALESCE(NEW.canal, 'EN_LINEA'),
             NEW.distribuidor_id, COALESCE(NEW.estatus, 'PENDIENTE'),
-            COALESCE(NEW.tipo_entrega, 'DOMICILIO'), COALESCE(NEW.fecha_realizacion, CURRENT_TIMESTAMP))
+            COALESCE(NEW.tipo_entrega, 'DOMICILIO'), COALESCE(NEW.fecha_realizacion, now()))
     RETURNING * INTO v;   -- ya con la clasificación de tg_pedidos_venta_directa
 
     IF NEW.cliente_id IS NOT NULL THEN
