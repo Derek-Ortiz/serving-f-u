@@ -135,6 +135,9 @@ BEGIN
     UPDATE pedidos SET estatus = 'POR_VALIDAR' WHERE id_pedido = ped;
     PERFORM pg_temp.ok((SELECT fecha_por_validar FROM v_pedidos WHERE id_pedido = ped) IS NOT NULL,
         'fecha_por_validar sale de la bitácora');
+    PERFORM pg_temp.debe_fallar(format($q$UPDATE pagos SET estado = 'CONFIRMADO', comprobante_url = 'https://x/f.pdf',
+        fecha_comprobante = now(), fecha_validacion = now() WHERE pedido_id = %L AND tipo = 'FINAL'$q$, ped),
+        'pago final sin anticipo confirmado');
     UPDATE pagos SET estado = 'CONFIRMADO', fecha_validacion = now() WHERE pedido_id = ped AND tipo = 'ANTICIPO';
     PERFORM pg_temp.debe_fallar(format($q$UPDATE pedidos SET estatus = 'EN_PROCESO' WHERE id_pedido = %L$q$, ped),
         'en preparación sin fecha estimada');
@@ -145,6 +148,9 @@ BEGIN
     PERFORM pg_temp.verificar('en preparación con fecha estimada');
     PERFORM pg_temp.ok((SELECT fecha_en_proceso FROM v_pedidos WHERE id_pedido = ped) IS NOT NULL,
         'fecha_en_proceso sale de la bitácora');
+    PERFORM pg_temp.debe_fallar(format($q$UPDATE pagos SET estado = 'CONFIRMADO', metodo = 'EFECTIVO',
+        fecha_validacion = now() WHERE pedido_id = %L AND tipo = 'FINAL'$q$, ped),
+        'pago final en efectivo antes de salir a ruta');
     UPDATE pedidos SET estatus = 'EN_ENVIO' WHERE id_pedido = ped;
     PERFORM pg_temp.ok((SELECT fecha_en_envio FROM v_pedidos WHERE id_pedido = ped) IS NOT NULL,
         'fecha_en_envio sale de la bitácora');
@@ -217,6 +223,10 @@ BEGIN
     INSERT INTO pagos (pedido_id, tipo, monto, referencia, estado, comprobante_url, fecha_comprobante,
                        fecha_validacion)
     VALUES (ped, 'ANTICIPO', 100, 'SFY-3-A', 'CONFIRMADO', 'https://x/a.jpg', now(), now());
+    INSERT INTO pagos (pedido_id, tipo, monto, referencia) VALUES (ped, 'FINAL', 100, 'SFY-3-F');
+    PERFORM pg_temp.debe_fallar(format($q$UPDATE pagos SET fecha_reembolso = now(),
+        comprobante_reembolso_url = 'https://x/r.pdf' WHERE pedido_id = %L AND tipo = 'ANTICIPO'$q$, ped),
+        'reembolso de un pedido que no está cancelado');
     PERFORM pg_temp.debe_fallar(format($q$UPDATE pedidos SET estatus = 'CANCELADO' WHERE id_pedido = %L$q$, ped),
         'cancelado sin indicar quién');
     PERFORM pg_temp.debe_fallar(format($q$INSERT INTO pedido_cancelacion (pedido_id, cancelado_por)
@@ -226,10 +236,20 @@ BEGIN
     PERFORM pg_temp.verificar('cancelación completa');
     PERFORM pg_temp.ok((SELECT fecha_cancelacion FROM v_pedidos WHERE id_pedido = ped) IS NOT NULL,
         'fecha_cancelacion sale de la bitácora');
+    PERFORM pg_temp.ok((SELECT estado FROM pagos WHERE pedido_id = ped AND tipo = 'FINAL') = 'ANULADO',
+        'al cancelar se anula lo que no se cobró');
+    PERFORM pg_temp.ok((SELECT monto FROM v_reembolsos_pendientes WHERE id_pedido = ped) = 100,
+        'el pedido cancelado queda con reembolso pendiente por lo cobrado');
+    PERFORM pg_temp.debe_fallar(format($q$UPDATE pagos SET estado = 'CONFIRMADO', metodo = 'EFECTIVO',
+        fecha_validacion = now() WHERE pedido_id = %L AND tipo = 'FINAL'$q$, ped),
+        'cobro en un pedido cancelado');
     PERFORM pg_temp.debe_fallar(format($q$UPDATE pagos SET fecha_reembolso = now() WHERE pedido_id = %L$q$, ped),
         'reembolso sin comprobante');
-    UPDATE pagos SET fecha_reembolso = now(), comprobante_reembolso_url = 'https://x/r.pdf' WHERE pedido_id = ped;
-    PERFORM pg_temp.ok((SELECT fecha_actualizacion FROM pagos WHERE pedido_id = ped) IS NOT NULL,
+    UPDATE pagos SET fecha_reembolso = now(), comprobante_reembolso_url = 'https://x/r.pdf'
+    WHERE pedido_id = ped AND estado = 'CONFIRMADO';
+    PERFORM pg_temp.ok(NOT EXISTS (SELECT 1 FROM v_reembolsos_pendientes WHERE id_pedido = ped),
+        'reembolsado ya no queda pendiente');
+    PERFORM pg_temp.ok((SELECT fecha_actualizacion FROM pagos WHERE pedido_id = ped AND tipo = 'ANTICIPO') IS NOT NULL,
         'fecha_actualizacion presente');
 
     INSERT INTO v_pedidos (id_pedido, cliente_id, distribuidor_id, estatus, direccion_entrega)

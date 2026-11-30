@@ -21,3 +21,5 @@ GRANT DELETE ON pedido_cliente, pedido_sin_cuenta, pedido_entrega_domicilio,
 GRANT SELECT, INSERT, UPDATE, DELETE ON detalle_pedido_lotes TO app_backend;
 
 GRANT SELECT ON pedido_historial TO app_backend;
+
+GRANT SELECT ON v_reembolsos_pendientes TO app_backend;

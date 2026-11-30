@@ -399,3 +399,64 @@ CREATE CONSTRAINT TRIGGER trg_pedidos_stock_al_despachar
     FOR EACH ROW
     WHEN (OLD.estatus = 'EN_PROCESO' AND NEW.estatus IN ('EN_ENVIO', 'ENTREGADO'))
     EXECUTE FUNCTION tg_pedidos_stock_al_despachar();
+
+CREATE OR REPLACE FUNCTION tg_pagos_reglas_cobro() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_canal   VARCHAR(10);
+    v_estatus VARCHAR(20);
+BEGIN
+    SELECT canal, estatus INTO v_canal, v_estatus FROM pedidos WHERE id_pedido = NEW.pedido_id;
+
+    IF NEW.estado = 'CONFIRMADO' AND (TG_OP = 'INSERT' OR OLD.estado IS DISTINCT FROM 'CONFIRMADO') THEN
+        IF v_estatus = 'CANCELADO' THEN
+            RAISE EXCEPTION 'No se puede confirmar un pago de un pedido cancelado'
+                USING ERRCODE = 'check_violation';
+        END IF;
+        IF NEW.tipo = 'FINAL' AND v_canal = 'EN_LINEA' AND NOT EXISTS (
+            SELECT 1 FROM pagos
+            WHERE pedido_id = NEW.pedido_id AND tipo = 'ANTICIPO' AND estado = 'CONFIRMADO'
+        ) THEN
+            RAISE EXCEPTION 'El pago final requiere el anticipo confirmado'
+                USING ERRCODE = 'check_violation';
+        END IF;
+        IF NEW.tipo = 'FINAL' AND NEW.metodo = 'EFECTIVO' AND v_estatus NOT IN ('EN_ENVIO', 'ENTREGADO') THEN
+            RAISE EXCEPTION 'El pago final en efectivo se registra con el pedido en ruta o entregado'
+                USING ERRCODE = 'check_violation';
+        END IF;
+    END IF;
+
+    IF NEW.fecha_reembolso IS NOT NULL AND v_estatus <> 'CANCELADO' THEN
+        RAISE EXCEPTION 'Solo se reembolsan pagos de pedidos cancelados'
+            USING ERRCODE = 'check_violation';
+    END IF;
+
+    RETURN NEW;
+END $$;
+
+DROP TRIGGER IF EXISTS trg_pagos_reglas_cobro ON pagos;
+CREATE TRIGGER trg_pagos_reglas_cobro
+    BEFORE INSERT OR UPDATE OF estado, tipo, metodo, pedido_id, fecha_reembolso ON pagos
+    FOR EACH ROW EXECUTE FUNCTION tg_pagos_reglas_cobro();
+
+CREATE OR REPLACE FUNCTION tg_pedidos_cancelar_pagos() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.estatus = 'CANCELADO' AND OLD.estatus IS DISTINCT FROM 'CANCELADO' THEN
+        UPDATE pagos SET estado = 'ANULADO'
+        WHERE pedido_id = NEW.id_pedido AND estado IN ('PENDIENTE', 'POR_VALIDAR');
+    END IF;
+    RETURN NULL;
+END $$;
+
+DROP TRIGGER IF EXISTS trg_pedidos_cancelar_pagos ON pedidos;
+CREATE TRIGGER trg_pedidos_cancelar_pagos
+    AFTER UPDATE OF estatus ON pedidos
+    FOR EACH ROW EXECUTE FUNCTION tg_pedidos_cancelar_pagos();
+
+CREATE OR REPLACE VIEW v_reembolsos_pendientes AS
+SELECT p.id_pedido, p.distribuidor_id, sum(pg.monto) AS monto
+FROM pedidos p
+JOIN pagos pg ON pg.pedido_id = p.id_pedido
+WHERE p.estatus = 'CANCELADO' AND pg.estado = 'CONFIRMADO' AND pg.fecha_reembolso IS NULL
+GROUP BY p.id_pedido, p.distribuidor_id;
