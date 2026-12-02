@@ -133,7 +133,9 @@ CREATE TABLE pedido_cancelacion (
     motivo        TEXT CHECK (TRIM(motivo) <> ''),
     CONSTRAINT pedido_cancelacion_pedido_fkey FOREIGN KEY (pedido_id, estatus)
         REFERENCES pedidos(id_pedido, estatus) DEFERRABLE INITIALLY DEFERRED,
-    CONSTRAINT pedido_cancelacion_motivo_proveedor CHECK (cancelado_por <> 'PROVEEDOR' OR motivo IS NOT NULL)
+    anticipo_retenido BOOLEAN NOT NULL DEFAULT false,
+    CONSTRAINT pedido_cancelacion_motivo_proveedor CHECK (cancelado_por <> 'PROVEEDOR' OR motivo IS NOT NULL),
+    CONSTRAINT pedido_cancelacion_retencion_cliente CHECK (NOT anticipo_retenido OR cancelado_por = 'CLIENTE')
 );
 
 CREATE TABLE detalle_pedidos (

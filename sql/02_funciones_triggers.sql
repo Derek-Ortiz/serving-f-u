@@ -245,7 +245,9 @@ SELECT
       WHERE h.pedido_id = p.id_pedido AND h.estatus_nuevo = 'CANCELADO')                 AS fecha_cancelacion,
     (SELECT c.cancelado_por FROM pedido_cancelacion c WHERE c.pedido_id = p.id_pedido)   AS cancelado_por,
     (SELECT c.motivo FROM pedido_cancelacion c WHERE c.pedido_id = p.id_pedido)          AS motivo_cancelacion,
-    p.fecha_actualizacion
+    p.fecha_actualizacion,
+    COALESCE((SELECT c.anticipo_retenido FROM pedido_cancelacion c WHERE c.pedido_id = p.id_pedido), false)
+                                                                                         AS anticipo_retenido
 FROM pedidos p;
 
 COMMENT ON VIEW v_pedidos IS 'Pedido completo en una fila (base + subtipos + fechas de etapa). Admite INSERT y UPDATE.';
@@ -431,6 +433,13 @@ BEGIN
             USING ERRCODE = 'check_violation';
     END IF;
 
+    IF NEW.fecha_reembolso IS NOT NULL AND NEW.tipo = 'ANTICIPO' AND EXISTS (
+        SELECT 1 FROM pedido_cancelacion WHERE pedido_id = NEW.pedido_id AND anticipo_retenido
+    ) THEN
+        RAISE EXCEPTION 'El anticipo no se reembolsa: el cliente canceló con el pedido ya en preparación'
+            USING ERRCODE = 'check_violation';
+    END IF;
+
     RETURN NEW;
 END $$;
 
@@ -458,5 +467,31 @@ CREATE OR REPLACE VIEW v_reembolsos_pendientes AS
 SELECT p.id_pedido, p.distribuidor_id, sum(pg.monto) AS monto
 FROM pedidos p
 JOIN pagos pg ON pg.pedido_id = p.id_pedido
+LEFT JOIN pedido_cancelacion c ON c.pedido_id = p.id_pedido
 WHERE p.estatus = 'CANCELADO' AND pg.estado = 'CONFIRMADO' AND pg.fecha_reembolso IS NULL
+  AND NOT (pg.tipo = 'ANTICIPO' AND COALESCE(c.anticipo_retenido, false))
 GROUP BY p.id_pedido, p.distribuidor_id;
+
+CREATE OR REPLACE FUNCTION tg_pedido_cancelacion_retencion() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_previo VARCHAR(20);
+BEGIN
+    IF TG_OP = 'UPDATE' AND NEW.cancelado_por IS NOT DISTINCT FROM OLD.cancelado_por THEN
+        NEW.anticipo_retenido := OLD.anticipo_retenido;
+        RETURN NEW;
+    END IF;
+    SELECT estatus INTO v_previo FROM pedidos WHERE id_pedido = NEW.pedido_id;
+    IF v_previo = 'CANCELADO' THEN
+        SELECT estatus_anterior INTO v_previo FROM pedido_historial
+        WHERE pedido_id = NEW.pedido_id AND estatus_nuevo = 'CANCELADO'
+        ORDER BY id_historial DESC LIMIT 1;
+    END IF;
+    NEW.anticipo_retenido := NEW.cancelado_por = 'CLIENTE' AND v_previo IS NOT DISTINCT FROM 'EN_PROCESO';
+    RETURN NEW;
+END $$;
+
+DROP TRIGGER IF EXISTS trg_pedido_cancelacion_retencion ON pedido_cancelacion;
+CREATE TRIGGER trg_pedido_cancelacion_retencion
+    BEFORE INSERT OR UPDATE OF cancelado_por, anticipo_retenido ON pedido_cancelacion
+    FOR EACH ROW EXECUTE FUNCTION tg_pedido_cancelacion_retencion();

@@ -303,6 +303,52 @@ BEGIN
     PERFORM pg_temp.debe_fallar(format($q$INSERT INTO v_pedidos (distribuidor_id, direccion_entrega)
         VALUES (%L, 'x')$q$, d), 'pedido en línea sin cliente (vista)');
 
+    INSERT INTO v_pedidos (id_pedido, cliente_id, distribuidor_id, estatus, direccion_entrega)
+    VALUES (gen_random_uuid(), c, d, 'PENDIENTE', 'Calle 4') RETURNING id_pedido INTO ped;
+    INSERT INTO pagos (pedido_id, tipo, monto, referencia, estado, comprobante_url, fecha_comprobante,
+                       fecha_validacion)
+    VALUES (ped, 'ANTICIPO', 50, 'SFY-R1-A', 'CONFIRMADO', 'https://x/a.jpg', now(), now());
+    UPDATE v_pedidos SET fecha_entrega_estimada = now() + interval '1 day', estatus = 'POR_VALIDAR'
+    WHERE id_pedido = ped;
+    UPDATE v_pedidos SET estatus = 'EN_PROCESO' WHERE id_pedido = ped;
+    UPDATE v_pedidos SET estatus = 'CANCELADO', cancelado_por = 'CLIENTE', fecha_cancelacion = now()
+    WHERE id_pedido = ped;
+    PERFORM pg_temp.verificar('el cliente cancela en preparación');
+    PERFORM pg_temp.ok((SELECT anticipo_retenido FROM v_pedidos WHERE id_pedido = ped),
+        'si el cliente cancela en preparación el anticipo queda retenido');
+    PERFORM pg_temp.ok(NOT EXISTS (SELECT 1 FROM v_reembolsos_pendientes WHERE id_pedido = ped),
+        'un anticipo retenido no queda como reembolso pendiente');
+    PERFORM pg_temp.debe_fallar(format($q$UPDATE pagos SET fecha_reembolso = now(),
+        comprobante_reembolso_url = 'https://x/r.pdf' WHERE pedido_id = %L$q$, ped),
+        'reembolsar un anticipo retenido');
+    UPDATE pedido_cancelacion SET anticipo_retenido = false WHERE pedido_id = ped;
+    PERFORM pg_temp.ok((SELECT anticipo_retenido FROM pedido_cancelacion WHERE pedido_id = ped),
+        'la retención no se cambia a mano');
+
+    INSERT INTO v_pedidos (id_pedido, cliente_id, distribuidor_id, estatus, direccion_entrega)
+    VALUES (gen_random_uuid(), c, d, 'PENDIENTE', 'Calle 5') RETURNING id_pedido INTO ped;
+    UPDATE v_pedidos SET fecha_entrega_estimada = now() + interval '1 day', estatus = 'POR_VALIDAR'
+    WHERE id_pedido = ped;
+    UPDATE v_pedidos SET estatus = 'CANCELADO', cancelado_por = 'CLIENTE', fecha_cancelacion = now()
+    WHERE id_pedido = ped;
+    PERFORM pg_temp.ok(NOT (SELECT anticipo_retenido FROM v_pedidos WHERE id_pedido = ped),
+        'si el cliente cancela antes de la preparación no se retiene nada');
+
+    INSERT INTO v_pedidos (id_pedido, cliente_id, distribuidor_id, estatus, direccion_entrega)
+    VALUES (gen_random_uuid(), c, d, 'PENDIENTE', 'Calle 6') RETURNING id_pedido INTO ped;
+    INSERT INTO pagos (pedido_id, tipo, monto, referencia, estado, comprobante_url, fecha_comprobante,
+                       fecha_validacion)
+    VALUES (ped, 'ANTICIPO', 60, 'SFY-R3-A', 'CONFIRMADO', 'https://x/a.jpg', now(), now());
+    UPDATE v_pedidos SET fecha_entrega_estimada = now() + interval '1 day', estatus = 'POR_VALIDAR'
+    WHERE id_pedido = ped;
+    UPDATE v_pedidos SET estatus = 'EN_PROCESO' WHERE id_pedido = ped;
+    UPDATE v_pedidos SET estatus = 'CANCELADO', cancelado_por = 'PROVEEDOR', motivo_cancelacion = 'Sin insumos',
+                         fecha_cancelacion = now()
+    WHERE id_pedido = ped;
+    PERFORM pg_temp.ok(NOT (SELECT anticipo_retenido FROM v_pedidos WHERE id_pedido = ped)
+                       AND (SELECT monto FROM v_reembolsos_pendientes WHERE id_pedido = ped) = 60,
+        'si el distribuidor cancela en preparación debe reembolsar el anticipo');
+
     RAISE NOTICE 'TODAS LAS PRUEBAS PASARON';
 END $$;
 
